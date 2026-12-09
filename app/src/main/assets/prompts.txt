@@ -1,0 +1,48 @@
+# Sentences for the Recording studio. One per line. Mix of Thai, English and code-switching.
+# Replace or extend these with sentences you actually say.
+วันนี้ประชุมกี่โมงครับ
+เดี๋ยวส่ง email ไปให้นะครับ
+ช่วย check ไฟล์ที่ส่งไปให้หน่อยได้ไหม
+พรุ่งนี้มี meeting ตอนสิบโมงเช้า
+ตอนนี้กำลังเดินทางไปมหาวิทยาลัย
+ขอโทษที่ตอบช้านะครับ เพิ่งเห็นข้อความ
+งานนี้ deadline วันศุกร์หน้า
+ไปกินข้าวเที่ยงด้วยกันไหม
+ฝนตกหนักมาก รถติดสุดๆ เลย
+ส่ง slide ให้ดูก่อนได้ไหมครับ
+ขอบคุณมากครับ แล้วเจอกันพรุ่งนี้
+I'll be there in about fifteen minutes.
+Can we move the call to Thursday afternoon?
+Please send me the latest version of the report.
+The results look promising but we need more data.
+Let me know if you have any questions.
+ช่วย update spreadsheet ให้หน่อยนะ
+โปรเจกต์นี้ใช้ Python กับ PyTorch
+ผลการทดลองออกมาดีกว่าที่คิดไว้
+อาจารย์นัดคุยเรื่อง thesis วันจันทร์
+ลองรัน code ใหม่อีกรอบแล้วยัง error อยู่
+เดี๋ยวโทรกลับนะ ตอนนี้ขับรถอยู่
+ซื้อนม ไข่ และขนมปังกลับมาด้วยนะ
+วันเสาร์นี้ว่างไหม ไปเที่ยวกัน
+The model accuracy improved after fine-tuning.
+I'm working from home today.
+ตอนนี้อุณหภูมิสามสิบสี่องศา ร้อนมาก
+เบอร์โทรศัพท์คือศูนย์แปดหนึ่ง สองสามสี่ ห้าหกเจ็ดแปด
+นัดหมอวันที่ยี่สิบห้า ธันวาคม เวลาบ่ายสองโมง
+ราคาทั้งหมดหนึ่งพันสองร้อยห้าสิบบาท
+ช่วย share screen ให้ดูหน่อยครับ
+ผมคิดว่าเราควร focus ที่ปัญหานี้ก่อน
+ส่ง location มาให้หน่อย เดี๋ยวขับไปรับ
+Happy birthday! ขอให้มีความสุขมากๆ นะ
+ไม่เป็นไรครับ ค่อยๆ ทำก็ได้
+อย่าลืม backup ข้อมูลก่อน update นะ
+เรื่องนี้ต้องขอปรึกษาหัวหน้าก่อน
+Could you review my pull request when you have time?
+ตอนเย็นแวะร้านกาแฟก่อนกลับบ้าน
+ขอเลื่อนนัดเป็นสัปดาห์หน้าได้ไหมครับ
+เครื่องนี้ battery หมดเร็วมาก
+ส่งเอกสารทาง LINE หรือ email ก็ได้
+ผมกำลังเขียน paper เรื่อง speech recognition
+ข้อมูลชุดนี้ต้อง clean ก่อนเอาไป train
+See you tomorrow, take care.
+สวัสดีครับ ยินดีที่ได้รู้จัก

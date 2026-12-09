@@ -1,0 +1,9 @@
+torch>=2.2
+transformers>=4.46,<5
+datasets>=2.20
+peft>=0.12
+accelerate>=0.33
+soundfile>=0.12
+numpy
+jiwer>=3.0
+huggingface_hub

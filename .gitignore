@@ -1,0 +1,14 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.cxx/
+.externalNativeBuild/
+training/.tools/
+training/data/
+training/out/
+training/.venv/
+__pycache__/
+*.bin
+*.zip
