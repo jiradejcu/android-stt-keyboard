@@ -5,8 +5,10 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -44,7 +46,16 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(12), dp(20), dp(40))
         }
-        setContentView(ScrollView(this).apply { addView(col) })
+        setContentView(ScrollView(this).apply {
+            addView(col)
+            // Android 15+ draws edge-to-edge, so the window no longer shrinks for the keyboard:
+            // pad the bottom by the keyboard's height so the "Try it" box can scroll above it.
+            if (Build.VERSION.SDK_INT >= 30) setOnApplyWindowInsetsListener { v, insets ->
+                val ime = insets.getInsets(WindowInsets.Type.ime()).bottom
+                val bars = insets.getInsets(WindowInsets.Type.systemBars()).bottom
+                v.setPadding(0, 0, 0, maxOf(ime, bars)); insets
+            }
+        })
 
         // ---- 1. Setup
         col.heading("1 · Turn on the keyboard")
@@ -93,7 +104,7 @@ class MainActivity : Activity() {
         col.switch("Auto-fix words I keep correcting", prefs.autoCorrect) { prefs.autoCorrect = it }
         col.label("My words — names, places, jargon (comma separated). These steer recognition:", 13f)
         val vocab = col.add(EditText(this).apply {
-            setText(prefs.vocabulary); minLines = 2; hint = "e.g. Claude, Mahidol, ศาลายา, PyTorch"
+            setText(prefs.vocabulary); minLines = 2; hint = "e.g. Google, กรุงเทพฯ, Python"
         }) as EditText
         col.button("Save words") { prefs.vocabulary = vocab.text.toString(); toast("Saved") }
         col.button("Show learned corrections") {
