@@ -56,6 +56,9 @@ class AudioCapture(private val maxSeconds: Int = 60) {
         return true
     }
 
+    /** Everything captured so far, while still recording. */
+    fun snapshot(): ShortArray = buffer.toArray()
+
     /** Stops recording and returns everything captured. */
     fun stop(): ShortArray {
         running = false

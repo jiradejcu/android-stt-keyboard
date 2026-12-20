@@ -47,6 +47,9 @@ class TrainingStore(ctx: Context) {
         f.writeText(meta.toString())
     }
 
+    /** The recording of a clip, if it is still kept. */
+    fun audio(id: String): File? = File(clips, "$id.wav").takeIf { it.exists() }
+
     fun delete(id: String) {
         File(clips, "$id.wav").delete(); File(clips, "$id.json").delete()
     }

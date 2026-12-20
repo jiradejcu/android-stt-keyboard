@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Voice Keyboard</string>
+    <string name="app_name">Mumhy Voice Keyboard</string>
+    <string name="voice_typing_name">Mumhy Voice Typing</string>
 </resources>

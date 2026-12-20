@@ -59,13 +59,18 @@ def main():
     ap.add_argument("--lr", type=float, default=None, help="default 1e-4 (LoRA) / 1e-5 (full)")
     ap.add_argument("--full", action="store_true", help="train all weights instead of LoRA (needs more data)")
     ap.add_argument("--lora-r", type=int, default=32)
+    ap.add_argument("--accum", type=int, default=1, help="gradient accumulation steps (effective batch = batch × accum)")
+    ap.add_argument("--low-memory", action="store_true",
+                    help="LoRA on a GPU with little free memory: base weights in fp16 + gradient checkpointing")
     ap.add_argument("--repeat-corrected", type=int, default=2,
                     help="show clips you corrected N times per epoch: they contain the model's real mistakes")
     args = ap.parse_args()
     lr = args.lr or (1e-5 if args.full else 1e-4)
 
     processor = WhisperProcessor.from_pretrained(args.base, language=args.language, task="transcribe")
-    model = WhisperForConditionalGeneration.from_pretrained(args.base)
+    low = args.low_memory and not args.full and torch.cuda.is_available()
+    model = WhisperForConditionalGeneration.from_pretrained(
+        args.base, torch_dtype=torch.float16 if low else torch.float32)
     model.generation_config.language = args.language
     model.generation_config.task = "transcribe"
     model.generation_config.forced_decoder_ids = None
@@ -90,11 +95,20 @@ def main():
             target_modules=["q_proj", "k_proj", "v_proj", "out_proj", "fc1", "fc2"],
         ))
         model.print_trainable_parameters()
+        if low:
+            # Train the (small) adapters in fp32; the frozen base stays fp16.
+            for n, p in model.named_parameters():
+                if p.requires_grad:
+                    p.data = p.data.float()
+            model.enable_input_require_grads()
 
-    steps_per_epoch = max(1, len(train) // args.batch)
+    steps_per_epoch = max(1, len(train) // (args.batch * args.accum))
     targs = Seq2SeqTrainingArguments(
         output_dir=str(Path(args.out) / "checkpoints"),
         per_device_train_batch_size=args.batch,
+        gradient_accumulation_steps=args.accum,
+        gradient_checkpointing=low,
+        gradient_checkpointing_kwargs={"use_reentrant": False} if low else None,
         per_device_eval_batch_size=args.batch,
         learning_rate=lr,
         num_train_epochs=args.epochs,
@@ -120,6 +134,8 @@ def main():
 
     if not args.full:
         model = trainer.model.merge_and_unload()  # plain Whisper again -> convertible to ggml
+        if low:
+            model = model.half()
     out = Path(args.out)
     model.save_pretrained(out, safe_serialization=True)
     processor.save_pretrained(out)

@@ -32,25 +32,48 @@ class CorrectionLearner(ctx: Context, private val minCount: Int = 2) {
         file.writeText(o.toString())
     }
 
-    /** Records the change between what was recognised and what you kept. */
+    data class Rule(val wrong: String, val right: String, val count: Int)
+
+    /**
+     * Records the change between what was recognised and what you kept.
+     * Returns the rule it counted (with its new count), or null if the edit didn't make one.
+     */
     @Synchronized
-    fun learn(hypothesis: String, corrected: String) {
-        val (wrong, right) = diff(hypothesis, corrected) ?: return
+    fun learn(hypothesis: String, corrected: String): Rule? {
+        val (wrong, right) = diff(hypothesis, corrected) ?: return null
         val m = rules.getOrPut(wrong) { mutableMapOf() }
         m[right] = (m[right] ?: 0) + 1
         save()
+        return Rule(wrong, right, m[right]!!)
     }
 
     @Synchronized
-    fun apply(text: String): String {
+    fun apply(text: String): String = applyExplained(text).first
+
+    /** Like [apply], but also returns the rules that changed the text, in the order they ran. */
+    @Synchronized
+    fun applyExplained(text: String): Pair<String, List<Rule>> {
         var out = text
+        val used = mutableListOf<Rule>()
         // Longest rules first so "Claude Code" wins over "Claude".
         for ((wrong, m) in rules.entries.sortedByDescending { it.key.length }) {
             val best = m.maxByOrNull { it.value } ?: continue
-            if (best.value >= minCount && out.contains(wrong)) out = out.replace(wrong, best.key)
+            if (best.value >= minCount && out.contains(wrong)) {
+                out = out.replace(wrong, best.key)
+                used += Rule(wrong, best.key, best.value)
+            }
         }
-        return out
+        return out to used
     }
+
+    /** Every rule's most common fix, active ones (seen [minCount]+ times) first. */
+    @Synchronized
+    fun rules(): List<Pair<Rule, Boolean>> = rules.entries
+        .mapNotNull { (w, m) -> m.maxByOrNull { it.value }?.let { Rule(w, it.key, it.value) } }
+        .map { it to (it.count >= minCount) }
+        .sortedWith(compareBy({ !it.second }, { -it.first.count }, { it.first.wrong }))
+
+    val activeAfter: Int get() = minCount
 
     @Synchronized
     fun ruleCount(): Int = rules.values.count { m -> (m.maxOfOrNull { it.value } ?: 0) >= minCount }

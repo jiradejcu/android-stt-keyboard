@@ -6,9 +6,12 @@ import android.content.Context
 class Prefs(ctx: Context) {
     private val sp = ctx.applicationContext.getSharedPreferences("voicekb", Context.MODE_PRIVATE)
 
-    /** whisper language code: "th", "en" or "auto". For Thai+English speech "th" usually works best. */
+    /**
+     * "auto" (each recording is checked: Thai or English, nothing else), "th" (Thai, English words
+     * mixed in still come out in English letters) or "en".
+     */
     var language: String
-        get() = sp.getString("language", "th")!!
+        get() = sp.getString("language", "auto")!!
         set(v) = sp.edit().putString("language", v).apply()
 
     /** Save each dictation clip + final (possibly corrected) text as training data. */
@@ -30,6 +33,25 @@ class Prefs(ctx: Context) {
     var vocabulary: String
         get() = sp.getString("vocabulary", "")!!
         set(v) = sp.edit().putString("vocabulary", v).apply()
+
+    /**
+     * Mumhy STT server (Whisper on a GPU, server/stt_server.py), e.g. https://stt.example.com.
+     * Used for live drafts and the final text when reachable; otherwise the on-device model.
+     */
+    var serverUrl: String
+        get() = sp.getString("serverUrl", "")!!
+        set(v) = sp.edit().putString("serverUrl", v.trim().trimEnd('/')).apply()
+
+    var serverToken: String
+        get() = sp.getString("serverToken", "")!!
+        set(v) = sp.edit().putString("serverToken", v.trim()).apply()
+
+    var useServer: Boolean
+        get() = sp.getBoolean("useServer", true)
+        set(v) = sp.edit().putBoolean("useServer", v).apply()
+
+    /** Server set up and switched on (it may still be unreachable right now). */
+    val serverOn: Boolean get() = useServer && serverUrl.isNotBlank() && serverToken.isNotBlank()
 
     var thaiLayout: Boolean
         get() = sp.getBoolean("thaiLayout", true)

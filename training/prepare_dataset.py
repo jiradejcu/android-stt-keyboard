@@ -19,6 +19,11 @@ from datasets import Dataset, DatasetDict
 TRUSTED = {"studio", "corrected"}
 
 
+def mostly_thai(text: str) -> bool:
+    letters = [c for c in text if c.isalpha()]
+    return bool(letters) and sum(1 for c in letters if "\u0e00" <= c <= "\u0e7f") / len(letters) >= 0.5
+
+
 def read_export(path: Path, workdir: Path):
     root = path
     if path.suffix == ".zip":
@@ -37,6 +42,9 @@ def main():
     ap.add_argument("--out", type=Path, default=Path("data/ds"))
     ap.add_argument("--no-accepted", action="store_true",
                     help="drop dictations you sent unchanged (unverified labels)")
+    ap.add_argument("--thai-only", action="store_true",
+                    help="keep only clips written mostly in Thai (for training the Thai model; English "
+                         "words inside Thai sentences are fine). English clips would teach it to write English.")
     ap.add_argument("--test-fraction", type=float, default=0.1)
     ap.add_argument("--min-sec", type=float, default=0.5)
     ap.add_argument("--max-sec", type=float, default=30.0)
@@ -53,6 +61,8 @@ def main():
                 seen.add(it["id"])
                 src, text = it.get("source", ""), (it.get("text") or "").strip()
                 if not text or (args.no_accepted and src == "accepted"):
+                    continue
+                if args.thai_only and not mostly_thai(text):
                     continue
                 audio, sr = sf.read(root / it["audio"], dtype="float32")
                 if audio.ndim > 1:

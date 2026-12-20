@@ -117,7 +117,7 @@ class StudioActivity : Activity() {
             heard.append(" Checking what the model hears…")
             io.execute {
                 val t = ModelManager.transcribe(this, AudioUtil.toFloat(pcm), lang, "")
-                main.post { if (lastPcm === pcm) heard.text = "%.1f s recorded. Model heard: %s".format(AudioUtil.seconds(pcm), t ?: "?") }
+                main.post { if (lastPcm === pcm) heard.text = "%.1f s recorded. Model heard: %s".format(AudioUtil.seconds(pcm), t?.text ?: "?") }
             }
         }
     }

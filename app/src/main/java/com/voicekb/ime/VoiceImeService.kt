@@ -2,11 +2,13 @@ package com.voicekb.ime
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -18,32 +20,47 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodSubtype
 import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.voicekb.asr.ModelManager
+import com.voicekb.asr.SttServer
 import com.voicekb.audio.AudioCapture
 import com.voicekb.audio.AudioUtil
 import com.voicekb.data.CorrectionLearner
 import com.voicekb.data.Prefs
 import com.voicekb.data.PromptBuilder
+import com.voicekb.data.ThinkingLog
 import com.voicekb.data.TrainingStore
 import com.voicekb.data.TypingCorpus
+import com.voicekb.ui.ThinkingActivity
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.Executors
 
 /**
  * The keyboard. Tap 🎤, speak, tap ■. The text is typed into the app; if you then fix it
  * (with any keys) the fix is saved as the correct label for that audio clip and as a correction rule.
  */
-class VoiceImeService : InputMethodService() {
+open class VoiceImeService : InputMethodService() {
+
+    /** True for [VoiceTypingService]: voice panel only, never the keys. */
+    protected open val voiceOnly = false
 
     private lateinit var prefs: Prefs
     private lateinit var store: TrainingStore
     private lateinit var corpus: TypingCorpus
     private lateinit var learner: CorrectionLearner
+    private lateinit var thinking: ThinkingLog
 
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
+    /** Server drafts: network waits must never hold up [worker] (the on-device model and final pass). */
+    private val net = Executors.newSingleThreadExecutor()
+    /** This recording's id on the server, and how many samples of it the server already has. */
+    @Volatile private var serverSession = ""
+    @Volatile private var serverSent = 0
 
     private var capture: AudioCapture? = null
     private var recordStart = 0L
@@ -52,6 +69,29 @@ class VoiceImeService : InputMethodService() {
     private lateinit var statusView: TextView
     private lateinit var micKey: TextView
     private lateinit var keyArea: LinearLayout
+    private lateinit var panel: VoicePanel
+    private lateinit var topRow: LinearLayout
+
+    /** Opened as "voice typing" (e.g. the navigation-bar mic): big panel only, no keys. */
+    private var voiceMode = false
+    /** Bumped on every new recording / cancel, so late results from an old one are dropped. */
+    private var session = 0
+    private var detecting = false
+    private var lastDetectAt = 0L
+    /** The recording live passes may still work on; -1 once it has stopped. Read on [worker]. */
+    @Volatile private var recordingSession = -1
+    private var liveRound = 0
+    private var livePrompt = ""
+    /** Space to put before the live draft, decided when recording starts. */
+    private var draftPrefix = ""
+    /** A live draft is showing in the text field as composing (underlined) text. */
+    private var hasDraft = false
+    /**
+     * Latest live language check: (session, p(Thai), p(English), seconds of speech it covered).
+     * Written and read on [worker] only, so the final transcription always sees the last check.
+     */
+    private class Live(val session: Int, val pTh: Float, val pEn: Float, val secs: Float)
+    @Volatile private var live: Live? = null
 
     private var shifted = false
     /** Field is a password / incognito: never record, log or learn. */
@@ -61,7 +101,10 @@ class VoiceImeService : InputMethodService() {
     private val typed = StringBuilder()
 
     /** The last dictation, waiting to see whether you edit it. */
-    private data class Pending(val clipId: String?, val committed: String, val before: String)
+    private data class Pending(val clipId: String?, val committed: String, val before: String, val logId: String?,
+                               val field: String)
+    /** The text field we're in: app + field id. A dictation is checked again only in the same field. */
+    private var fieldKey = ""
     private var pending: Pending? = null
 
     override fun onCreate() {
@@ -70,12 +113,14 @@ class VoiceImeService : InputMethodService() {
         store = TrainingStore(this)
         corpus = TypingCorpus(this)
         learner = CorrectionLearner(this)
+        thinking = ThinkingLog(this)
     }
 
     override fun onDestroy() {
         capture?.stop()
         worker.execute { ModelManager.release() }
         worker.shutdown()
+        net.shutdown()
         super.onDestroy()
     }
 
@@ -84,24 +129,86 @@ class VoiceImeService : InputMethodService() {
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         privateField = isPrivate(attribute)
+        fieldKey = "${attribute?.packageName}/${attribute?.fieldId}"
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        // Voice typing: you fix mistakes with your other keyboard, so the last dictation is checked
+        // when you come back to the same field (see onFinishInputView).
+        pending?.let { if (it.field == fieldKey) resolvePending() else leftPending() }
         shifted = false
         buildKeys()
         setStatus(
             when {
                 privateField -> "🔒 Private field — nothing is recorded or learned"
-                !ModelManager.hasModel(this) -> "No speech model yet — open the Voice Keyboard app"
-                else -> "Tap 🎤 and speak (${prefs.language})"
+                !ModelManager.hasModel(this) -> "No speech model yet — open the Mumhy Voice Keyboard app"
+                else -> "Tap 🎤 and speak (${languageLabel(prefs.language)})"
             }
         )
+        enterMode(isVoice(currentInputMethodSubtypeOrNull()))
+    }
+
+    override fun onCurrentInputMethodSubtypeChanged(newSubtype: InputMethodSubtype?) {
+        super.onCurrentInputMethodSubtypeChanged(newSubtype)
+        if (::panel.isInitialized && isInputViewShown) enterMode(isVoice(newSubtype))
+    }
+
+    private fun currentInputMethodSubtypeOrNull(): InputMethodSubtype? =
+        runCatching { (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).currentInputMethodSubtype }.getOrNull()
+
+    private fun isVoice(s: InputMethodSubtype?) = s?.mode == "voice"
+
+    /** Voice typing: show the big panel and start listening straight away. Keyboard: show the keys. */
+    private fun enterMode(voice: Boolean) {
+        voiceMode = voice || voiceOnly
+        if (!::panel.isInitialized) return
+        if (voiceMode) {
+            showPanel(true)
+            panel.idle("Tap 🎤 and speak")
+            if (capture == null && !busy) onMic()
+        } else if (capture == null && !busy) {
+            showPanel(false)
+        }
+    }
+
+    private fun showPanel(show: Boolean) {
+        if (!::panel.isInitialized) return
+        panel.visibility = if (show) View.VISIBLE else View.GONE
+        keyArea.visibility = if (show) View.GONE else View.VISIBLE
+        topRow.visibility = if (show) View.GONE else View.VISIBLE // the panel has its own mic and status
+    }
+
+    /** Status line, and the panel too when it is showing. */
+    private fun say(s: String) {
+        setStatus(s)
+        if (::panel.isInitialized && panel.visibility == View.VISIBLE) panel.error(s)
+    }
+
+    private fun openDetails() {
+        startActivity(Intent(this, ThinkingActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+    }
+
+    /** ⌨ on the panel: back to the keys, or in voice-typing mode back to the keyboard you came from. */
+    private fun backToKeyboard() {
+        if (capture != null) cancelListening()
+        if (!voiceMode) { showPanel(false); return }
+        val switched = if (Build.VERSION.SDK_INT >= 28) switchToPreviousInputMethod()
+        else @Suppress("DEPRECATION") (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+            .switchToLastInputMethod(window.window?.attributes?.token)
+        if (!switched) {
+            if (voiceOnly) requestHideSelf(0) // nothing to go back to: just close
+            else { voiceMode = false; showPanel(false) }
+        }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
-        if (capture != null) { capture?.stop(); capture = null; updateMic() } // discard
-        resolvePending()
+        if (capture != null) { capture?.stop(); capture = null; session++; recordingSession = -1; updateMic() } // discard
+        clearDraft()
+        // In voice typing the fixes happen after you leave (with your other keyboard): wait until you
+        // come back to this field. The 🧠 screen's ✏️ Correct covers the case where you never do.
+        if (!voiceOnly) resolvePending()
         flushTyped()
         super.onFinishInputView(finishingInput)
     }
@@ -149,6 +256,8 @@ class VoiceImeService : InputMethodService() {
             setTextColor(Color.rgb(200, 200, 205)); textSize = 13f
             maxLines = 2; ellipsize = TextUtils.TruncateAt.END
             setPadding(dp(8), 0, dp(8), 0)
+            // Tap the status line to see why the keyboard typed what it typed.
+            setOnClickListener { openDetails() }
         }
         micKey = TextView(this).apply {
             gravity = Gravity.CENTER; textSize = 22f; setTextColor(Color.WHITE)
@@ -157,8 +266,14 @@ class VoiceImeService : InputMethodService() {
         top.addView(statusView, LinearLayout.LayoutParams(0, dp(52), 1f))
         top.addView(micKey, LinearLayout.LayoutParams(dp(96), dp(48)).apply { setMargins(dp(3), dp(2), dp(3), dp(2)) })
         root.addView(top)
+        topRow = top
         keyArea = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(keyArea)
+        panel = VoicePanel(this, onMic = { onMic() }, onCancel = { cancelListening() },
+            onKeyboard = { backToKeyboard() }, onDetails = { openDetails() })
+        panel.visibility = View.GONE
+        // about the height of the keys, so the keyboard doesn't jump when the panel opens
+        root.addView(panel, LinearLayout.LayoutParams(-1, dp(270)))
         updateMic()
         buildKeys()
         return root
@@ -283,10 +398,10 @@ class VoiceImeService : InputMethodService() {
         when {
             capture != null -> stopAndTranscribe()
             busy -> Unit
-            privateField -> setStatus("🔒 Voice is off in password fields")
+            privateField -> say("🔒 Voice is off in password fields")
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
-                setStatus("Microphone not allowed — open the Voice Keyboard app and allow it")
-            !ModelManager.hasModel(this) -> setStatus("No speech model — open the Voice Keyboard app to import one")
+                say("Microphone not allowed — open the Mumhy Voice Keyboard app and allow it")
+            !ModelManager.hasModel(this) -> say("No speech model — open the Mumhy Voice Keyboard app to import one")
             else -> startListening()
         }
     }
@@ -295,74 +410,275 @@ class VoiceImeService : InputMethodService() {
         resolvePending()
         flushTyped()
         val c = AudioCapture()
-        if (!c.start()) { setStatus("Could not open the microphone"); return }
+        if (!c.start()) { say("Could not open the microphone"); return }
         capture = c
+        val s = ++session
+        recordingSession = s
         recordStart = SystemClock.elapsedRealtime()
+        lastDetectAt = recordStart
+        liveRound = 0
+        livePrompt = PromptBuilder.build(prefs, corpus)
+        val before = currentInputConnection?.getTextBeforeCursor(1, 0)?.toString().orEmpty()
+        draftPrefix = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""
+        hasDraft = false
+        serverSession = java.util.UUID.randomUUID().toString()
+        serverSent = 0
         updateMic()
+        // The big panel is only for voice typing (the navigation-bar mic); the normal keyboard
+        // keeps its keys and shows a small meter in the status line.
+        if (voiceMode) panel.listening(prefs.language)
+        setStatus("● Listening…")
         worker.execute { ModelManager.ensureLoaded(this) } // load while you talk
         val meter = object : Runnable {
             override fun run() {
                 val cap = capture ?: return
+                if (s != session) return
                 if (!cap.isRecording) { stopAndTranscribe(); return } // hit max length
-                val bars = (cap.level * 12).toInt().coerceIn(0, 8)
-                val secs = (SystemClock.elapsedRealtime() - recordStart) / 1000f
-                setStatus("● Listening  " + "▮".repeat(bars) + "▯".repeat(8 - bars) + "  %.1fs".format(secs))
-                main.postDelayed(this, 100)
+                val now = SystemClock.elapsedRealtime()
+                val secs = (now - recordStart) / 1000f
+                if (voiceMode) panel.tick(cap.level, secs)
+                else if ((now - recordStart) / 50 % 2 == 0L) { // status line: 10 updates a second is plenty
+                    val bars = (cap.level * 12).toInt().coerceIn(0, 8)
+                    setStatus("● Listening  " + "▮".repeat(bars) + "▯".repeat(8 - bars) + "  %.1fs".format(secs))
+                }
+                // Voice typing: live draft text + language. Normal keyboard: language only, nothing
+                // new on screen, but the final transcription can reuse the answer.
+                maybeLive(cap, s, now)
+                main.postDelayed(this, 50)
             }
         }
         main.post(meter)
     }
 
-    private fun stopAndTranscribe() {
-        val c = capture ?: return
-        capture = null
-        val raw = c.stop()
-        busy = true
-        updateMic()
-        setStatus("Transcribing…")
-        val language = prefs.language
-        val prompt = PromptBuilder.build(prefs, corpus)
-        val keepAudio = prefs.saveVoiceClips && !privateField
-        val autoCorrect = prefs.autoCorrect
+    /**
+     * While you talk, one pass at a time on the audio so far:
+     *  - language check (Thai vs English): first, then every 4th round; on the normal keyboard
+     *    that is all it does, about once a second
+     *  - voice typing only: a quick draft transcription, shown in the panel and in the text field
+     *    as underlined composing text, replaced by the full-quality pass when you stop.
+     */
+    private fun maybeLive(cap: AudioCapture, s: Int, now: Long) {
+        val draft = voiceMode
+        val url = prefs.serverUrl; val token = prefs.serverToken
+        if (prefs.serverOn && SttServer.available(url, token)) {
+            // The server checks the language itself at the end, so the normal keyboard needs no
+            // live passes; voice typing gets drafts from the server.
+            if (draft) maybeServerDraft(cap, s, now, url, token)
+            return
+        }
+        val rest = if (draft) 150 else 1000
+        if (detecting || now - recordStart < (if (draft) 800 else 1200) || now - lastDetectAt < rest) return
+        detecting = true
+        val round = liveRound++
+        val snap = cap.snapshot()
+        val setting = prefs.language
+        val prompt = livePrompt
         worker.execute {
-            val pcm = AudioUtil.trimSilence(raw)
-            if (AudioUtil.seconds(pcm) < 0.3f) {
-                main.post { busy = false; updateMic(); setStatus("Didn't hear anything — try again") }
-                return@execute
+            val pcm = AudioUtil.trimSilence(snap)
+            val secs = AudioUtil.seconds(pcm)
+            var p: Pair<Float, Float>? = null
+            var text: String? = null
+            if (secs >= 0.5f && recordingSession == s) {
+                val samples = AudioUtil.toFloat(pcm)
+                val known = live?.takeIf { it.session == s }
+                if (setting == "auto" && (known == null || round % 4 == 0 || !draft) && secs >= 0.8f) {
+                    p = runCatching { ModelManager.detectLanguage(this, samples) }.getOrNull()
+                    if (p != null) live = Live(s, p.first, p.second, secs)
+                }
+                if (draft && recordingSession == s) {
+                    val l = live?.takeIf { it.session == s }
+                    val lang = if (setting != "auto") setting else if (l != null && l.pEn > l.pTh) "en" else "th"
+                    text = runCatching { ModelManager.transcribeLive(this, samples, lang, prompt) }.getOrNull()
+                }
             }
-            val t0 = SystemClock.elapsedRealtime()
-            val modelText = ModelManager.transcribe(this, AudioUtil.toFloat(pcm), language, prompt)
-            val secs = (SystemClock.elapsedRealtime() - t0) / 1000f
-            val text = modelText?.let { if (autoCorrect) learner.apply(it) else it }.orEmpty()
-            val clipId = if (keepAudio && text.isNotBlank()) store.addClip(pcm, text, "accepted", modelText) else null
             main.post {
-                busy = false
-                updateMic()
-                when {
-                    modelText == null -> setStatus("Speech model failed to load — re-import it in the app")
-                    text.isBlank() -> setStatus("Nothing recognised — try again")
-                    else -> {
-                        commitDictation(text, clipId)
-                        setStatus("✓ %.1fs. Fix anything that's wrong — the keyboard learns from it.".format(secs))
+                detecting = false
+                lastDetectAt = SystemClock.elapsedRealtime()
+                if (s != session || capture == null || !voiceMode) return@post
+                p?.let { panel.liveLanguage(it.first, it.second, secs) }
+                text?.takeIf { it.isNotBlank() }?.let { t ->
+                    panel.draft(t)
+                    if (!privateField) {
+                        currentInputConnection?.setComposingText(draftPrefix + t, 1)
+                        hasDraft = true
                     }
                 }
             }
         }
     }
 
-    private fun commitDictation(text: String, clipId: String?) {
+    /** Live draft from the server: uploads only the new audio, one request at a time. */
+    private fun maybeServerDraft(cap: AudioCapture, s: Int, now: Long, url: String, token: String) {
+        if (detecting || now - recordStart < 1000 || now - lastDetectAt < 250) return
+        detecting = true
+        val snap = cap.snapshot()
+        val setting = prefs.language
+        val prompt = livePrompt
+        val sid = serverSession
+        net.execute {
+            val (reply, sent) = if (recordingSession == s)
+                SttServer.draft(url, token, sid, snap, serverSent, setting, prompt) else null to serverSent
+            if (sid == serverSession) serverSent = sent
+            main.post {
+                detecting = false
+                lastDetectAt = SystemClock.elapsedRealtime()
+                if (s != session || capture == null || !voiceMode || reply == null) return@post
+                val pTh = reply.pThai; val pEn = reply.pEnglish
+                if (pTh != null && pEn != null) panel.liveLanguage(pTh, pEn, AudioUtil.seconds(snap))
+                reply.text.takeIf { it.isNotBlank() }?.let { t ->
+                    panel.draft(t)
+                    if (!privateField) {
+                        currentInputConnection?.setComposingText(draftPrefix + t, 1)
+                        hasDraft = true
+                    }
+                }
+            }
+        }
+    }
+
+    /** Removes the live draft from the text field (the final text, if any, is committed after). */
+    private fun clearDraft() {
+        if (!hasDraft) return
+        hasDraft = false
+        currentInputConnection?.let { it.setComposingText("", 1); it.finishComposingText() }
+    }
+
+    /** ✕ on the panel: throw the recording away. */
+    private fun cancelListening() {
+        val c = capture ?: return
+        capture = null
+        session++
+        recordingSession = -1
+        ModelManager.abortLive()
+        c.stop()
+        clearDraft()
+        updateMic()
+        setStatus("Cancelled")
+        if (voiceMode) panel.idle("Cancelled — tap 🎤 to try again") else showPanel(false)
+    }
+
+    private fun languageLabel(code: String) = when (code) { "th" -> "Thai"; "en" -> "English"; else -> "Thai or English" }
+
+    private fun stopAndTranscribe() {
+        val c = capture ?: return
+        capture = null
+        recordingSession = -1
+        ModelManager.abortLive() // a live pass still running would make the final one wait
+        val raw = c.stop()
+        busy = true
+        updateMic()
+        val setting = prefs.language
+        val s = session
+        val url = prefs.serverUrl; val token = prefs.serverToken
+        val onServer = prefs.serverOn && SttServer.available(url, token)
+        val sid = serverSession
+        val working = when {
+            onServer -> "Transcribing on the server…"
+            setting == "auto" -> "Checking language, then transcribing…"
+            else -> "Transcribing…"
+        }
+        setStatus(working)
+        if (voiceMode) panel.working(working)
+        val prompt = PromptBuilder.build(prefs, corpus)
+        val keepAudio = prefs.saveVoiceClips && !privateField
+        val autoCorrect = prefs.autoCorrect
+        val logIt = !privateField
+        worker.execute {
+            val pcm = AudioUtil.trimSilence(raw)
+            val audioSec = AudioUtil.seconds(pcm)
+            if (AudioUtil.seconds(pcm) < 0.3f) {
+                main.post {
+                    busy = false; updateMic(); clearDraft()
+                    setStatus("Didn't hear anything — try again")
+                    if (voiceMode) panel.error("Didn't hear anything — tap 🎤 to try again")
+                }
+                return@execute
+            }
+            // Reuse the live check made while you talked (it ran on this worker, so it's done by now)
+            // when it heard enough of the recording: that saves a whole extra model pass after you stop.
+            val heardLive = live?.takeIf { setting == "auto" && it.session == s }
+            val reuse = heardLive != null && heardLive.secs >= minOf(3f, audioSec * 0.6f)
+            val language = when {
+                !reuse -> setting
+                heardLive!!.pEn > heardLive.pTh -> "en"
+                else -> "th"
+            }
+            val t0 = SystemClock.elapsedRealtime()
+            // The server (big model on a GPU) when it answers; otherwise the on-device model.
+            val fromServer = if (onServer) SttServer.final(url, token, pcm, setting, prompt, sid) else null
+            val result = fromServer?.let { ModelManager.Result(it.text, it.language, it.pThai, it.pEnglish) }
+                ?: ModelManager.transcribe(this, AudioUtil.toFloat(pcm), language, prompt)
+                    ?.let { if (reuse) it.copy(pThai = heardLive!!.pTh, pEnglish = heardLive.pEn) else it }
+            val engine = when {
+                fromServer != null -> "server"
+                onServer -> "phone (server failed: ${SttServer.lastError ?: "?"})"
+                else -> "phone"
+            }
+            val modelText = result?.text
+            val secs = (SystemClock.elapsedRealtime() - t0) / 1000f
+            val (text, fixes) = when {
+                modelText == null -> "" to emptyList()
+                autoCorrect -> learner.applyExplained(modelText)
+                else -> modelText to emptyList()
+            }
+            val clipId = if (keepAudio && text.isNotBlank()) store.addClip(pcm, text, "accepted", modelText) else null
+            val logId = if (logIt && result != null) thinking.add(JSONObject().apply {
+                put("audioSec", audioSec.toDouble()); put("tookSec", secs.toDouble())
+                put("setting", setting); put("lang", result.language)
+                put("engine", engine)
+                clipId?.let { put("clipId", it) }
+                if (reuse && fromServer == null) put("langFrom", "live check of the first %.1fs".format(heardLive!!.secs))
+                result.pThai?.let { put("pTh", it.toDouble()) }
+                result.pEnglish?.let { put("pEn", it.toDouble()) }
+                put("prompt", prompt); put("heard", result.text)
+                put("fixes", JSONArray(fixes.map { JSONArray(listOf(it.wrong, it.right)) }))
+                put("typed", text)
+                put("outcome", if (text.isBlank()) "empty" else "waiting")
+            }) else null
+            main.post {
+                busy = false
+                updateMic()
+                if (modelText == null || text.isBlank()) clearDraft()
+                if (voiceMode) {
+                    if (result == null) panel.error("Speech model failed to load — re-import it in the app")
+                    else panel.done(result.language, result.pThai, result.pEnglish, result.text, text,
+                        fixes.map { "${it.wrong} → ${it.right}" }, secs, if (fromServer != null) "server" else "phone")
+                }
+                when {
+                    modelText == null -> setStatus("Speech model failed to load — re-import it in the app")
+                    text.isBlank() -> setStatus("Nothing recognised — try again")
+                    else -> {
+                        commitDictation(text, clipId, logId)
+                        val heardAs = if (result?.language == "en") "English" else "Thai"
+                        setStatus("✓ %.1fs · $heardAs · tap here to see why. Fix anything that's wrong — the keyboard learns from it.".format(secs))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun commitDictation(text: String, clipId: String?, logId: String?) {
+        clearDraft()
         val ic = currentInputConnection ?: return
         val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
         val sep = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""
         val committed = sep + text
         ic.commitText(committed, 1)
-        pending = Pending(clipId, committed, before)
+        pending = Pending(clipId, committed, before, logId, fieldKey)
     }
 
     /**
      * Looks at the field again: whatever now sits where the dictation was is what you really meant.
      * Called on the next 🎤, on ⏎, and when the field closes.
      */
+    /** You went to another field before we could check the last dictation: say so in the 🧠 screen. */
+    private fun leftPending() {
+        val p = pending ?: return
+        pending = null
+        val id = p.logId ?: return
+        worker.execute { thinking.update(id) { e -> if (e.optString("outcome") == "waiting") e.put("outcome", "left") } }
+    }
+
     private fun resolvePending() {
         val p = pending ?: return
         pending = null
@@ -375,15 +691,31 @@ class VoiceImeService : InputMethodService() {
         val finalText = window.substring(start)
         if (prefs.learnTyping && finalText.isNotBlank()) corpus.append(finalText)
 
+        fun log(outcome: String, final: String? = null, learned: CorrectionLearner.Rule? = null) {
+            val id = p.logId ?: return
+            worker.execute {
+                thinking.update(id) { e ->
+                    e.put("outcome", outcome)
+                    final?.let { e.put("final", it) }
+                    learned?.let { e.put("learned", JSONArray(listOf(it.wrong, it.right, it.count))) }
+                }
+            }
+        }
         when {
-            finalText.startsWith(p.committed) -> Unit // kept as-is (anything after it was new typing)
-            finalText.isBlank() -> p.clipId?.let { store.delete(it) } // you deleted it all: unusable clip
+            // kept as-is (anything after it was new typing)
+            finalText.startsWith(p.committed) -> log("kept")
+            // you deleted it all: unusable clip
+            // Voice typing: an empty field usually means the message was sent, not that the
+            // dictation was wrong, so keep the clip and leave it to ✏️ Correct.
+            finalText.isBlank() && voiceOnly -> log("left")
+            finalText.isBlank() -> { p.clipId?.let { store.delete(it) }; log("deleted") }
             finalText.length <= p.committed.length * 2 + 20 -> {
                 val label = finalText.trim()
                 p.clipId?.let { store.relabel(it, label, "corrected") }
-                learner.learn(p.committed.trim(), label)
+                log("corrected", label, learner.learn(p.committed.trim(), label))
             }
-            // else: too much changed to know which part was the dictation; leave the label alone
+            // too much changed to know which part was the dictation; leave the label alone
+            else -> log("unclear", finalText.trim())
         }
     }
 }

@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<input-method xmlns:android="http://schemas.android.com/apk/res/android"
-    android:settingsActivity="com.voicekb.ui.MainActivity"
-    android:supportsSwitchingToNextInputMethod="true">
-    <subtype android:label="ไทย / English" android:imeSubtypeLocale="th_TH"
-        android:imeSubtypeMode="keyboard" android:isAsciiCapable="true" />
-</input-method>
