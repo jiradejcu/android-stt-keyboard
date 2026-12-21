@@ -51,6 +51,9 @@ def main():
         for r, h in list(zip(refs, hyps))[: args.show]:
             if r != h:
                 print(f"  ref: {r}\n  got: {h}")
+        del model  # free the GPU before the next model: a shared GPU may not hold two
+        if device == "cuda":
+            torch.cuda.empty_cache()
 
 
 if __name__ == "__main__":
