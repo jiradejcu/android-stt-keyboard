@@ -46,7 +46,7 @@ class StudioActivity : Activity() {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(16), dp(20), dp(20))
         }
-        setContentView(col)
+        setContentView(android.widget.ScrollView(this).apply { isFillViewport = true; addView(col) })
         info = col.label("", 13f)
         sentence = col.add(EditText(this).apply { textSize = 22f; minLines = 3 }) as EditText
         col.button("Next ↻") { nextSentence() }

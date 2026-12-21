@@ -103,7 +103,7 @@ class VoicePanel(
 
     /** Live language estimate on the audio so far. */
     fun liveLanguage(pTh: Float, pEn: Float, seconds: Float) =
-        showLanguage(pTh, pEn, "%.1fs · %s".format(seconds, settingNote))
+        showLanguage(pTh, pEn, "%.1fs".format(seconds) + if (settingNote.isEmpty()) "" else " · $settingNote")
 
     /** Live draft of what you are saying, in grey until the final pass replaces it. */
     fun draft(t: String) { result.setTextColor(dim); result.text = t }
@@ -144,9 +144,9 @@ class VoicePanel(
     private var settingNote = ""
 
     private fun settingText(setting: String) = when (setting) {
-        "th" -> "set to Always Thai"
-        "en" -> "set to Always English"
-        else -> "it will write in whichever wins"
+        "th" -> "Thai (fixed)"
+        "en" -> "English (fixed)"
+        else -> ""
     }
 
     private fun showLanguage(pTh: Float?, pEn: Float?, note: String) {

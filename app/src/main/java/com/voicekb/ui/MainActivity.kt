@@ -124,7 +124,7 @@ class MainActivity : Activity() {
 
         // ---- Training
         col.heading("Training")
-        val syncStatus = col.label("", 14f)
+        val syncStatus = col.label("", 14f).apply { visibility = android.view.View.GONE }
         col.row(
             "⬆ Send to server" to { sendTrainingData(syncStatus) },
             "📋 Clips" to { startActivity(Intent(this, ClipsActivity::class.java)) },
@@ -205,6 +205,7 @@ class MainActivity : Activity() {
 
     private fun sendTrainingData(status: TextView) {
         val url = prefs.serverUrl; val token = prefs.serverToken
+        status.visibility = android.view.View.VISIBLE
         if (url.isBlank() || token.isBlank()) { status.text = "❌ No server"; return }
         status.text = "…"
         io.execute {

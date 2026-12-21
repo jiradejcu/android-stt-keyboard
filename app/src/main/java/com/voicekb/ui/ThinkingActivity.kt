@@ -88,7 +88,7 @@ class ThinkingActivity : Activity() {
         body.heading("Current")
         body.card {
             field("Language", when (prefs.language) { "th" -> "Thai"; "en" -> "English"; else -> "Auto" })
-            field("Auto-fix", if (prefs.autoCorrect) "On · ${rules.count { it.second }} rules" else "Off")
+            field("Auto-fix", if (prefs.autoCorrect) "On · ${rules.count { it.second }}" else "Off")
         }
 
         // ---- Dictations
@@ -109,7 +109,7 @@ class ThinkingActivity : Activity() {
 
     /** One dictation: what ended up in the field, and the outcome. ⋯ shows prompt, heard, scores. */
     private fun LinearLayout.dictation(e: JSONObject, activeAfter: Int) = card {
-        val ago = DateUtils.getRelativeTimeSpanString(e.optLong("time"), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
+        val ago = ago(e.optLong("time"))
         val engine = if (e.optString("engine") == "server") "Server" else "Phone"
         val lang = if (e.optString("lang") == "en") "EN" else "TH"
         val score = if (e.has("pTh") && e.has("pEn"))
@@ -238,6 +238,9 @@ class ThinkingActivity : Activity() {
     // ---------------------------------------------------------------- pieces
 
     private fun pct(p: Float) = Math.round(p * 100)
+
+    private fun ago(t: Long): CharSequence = if (System.currentTimeMillis() - t < 60_000) "Just now"
+        else DateUtils.getRelativeTimeSpanString(t, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
 
     /** Thai | English | other, widths proportional to the detector's probabilities. */
     private fun languageBar(th: Float, en: Float): View = LinearLayout(this).apply {

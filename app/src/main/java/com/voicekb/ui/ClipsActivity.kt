@@ -118,7 +118,9 @@ class ClipsActivity : Activity() {
             remote.containsKey(id) -> " · Server: old text"
             else -> " · Server: —"
         }
-        val ago = DateUtils.getRelativeTimeSpanString(c.optLong("created"), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
+        val t = c.optLong("created")
+        val ago = if (System.currentTimeMillis() - t < 60_000) "Just now"
+            else DateUtils.getRelativeTimeSpanString(t, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
         card.addView(TextView(context).apply {
             text = "$src · %.1f s · $ago$server".format(c.optDouble("duration", 0.0)); textSize = 12f
             setTextColor(if (checked(c)) good else muted)

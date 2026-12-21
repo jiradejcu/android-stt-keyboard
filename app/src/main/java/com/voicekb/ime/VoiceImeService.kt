@@ -298,6 +298,8 @@ open class VoiceImeService : InputMethodService() {
         root.addView(panel, LinearLayout.LayoutParams(-1, dp(270)))
         updateMic()
         buildKeys()
+        // Voice typing has no keys: start with the panel, so letter keys never flash up.
+        if (voiceOnly) { showPanel(true); panel.idle("Tap 🎤") }
         return root
     }
 
