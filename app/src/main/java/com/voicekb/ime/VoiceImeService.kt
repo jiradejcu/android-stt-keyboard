@@ -132,6 +132,7 @@ open class VoiceImeService : InputMethodService() {
         prefs = Prefs(this)
         store = TrainingStore(this)
         corpus = TypingCorpus(this)
+        prefs.clearOldCorpusOnce(corpus)
         learner = CorrectionLearner(this)
         thinking = ThinkingLog(this)
         loadPending()?.let { pending = it }
@@ -409,7 +410,6 @@ open class VoiceImeService : InputMethodService() {
     }
 
     private fun flushTyped() {
-        if (typed.isNotBlank() && prefs.learnTyping && !privateField) corpus.append(typed.toString())
         typed.setLength(0)
     }
 
@@ -438,7 +438,7 @@ open class VoiceImeService : InputMethodService() {
         recordStart = SystemClock.elapsedRealtime()
         lastDetectAt = recordStart
         liveRound = 0
-        livePrompt = PromptBuilder.build(prefs, corpus)
+        livePrompt = PromptBuilder.build(prefs)
         val before = currentInputConnection?.getTextBeforeCursor(1, 0)?.toString().orEmpty()
         draftPrefix = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""
         hasDraft = false
@@ -600,7 +600,7 @@ open class VoiceImeService : InputMethodService() {
         }
         setStatus(working)
         if (voiceMode) panel.working(working)
-        val prompt = PromptBuilder.build(prefs, corpus)
+        val prompt = PromptBuilder.build(prefs)
         val keepAudio = prefs.saveVoiceClips && !privateField
         val autoCorrect = prefs.autoCorrect
         val logIt = !privateField
@@ -713,7 +713,6 @@ open class VoiceImeService : InputMethodService() {
             if (it < 0) return else it + p.before.length
         }
         val finalText = window.substring(start)
-        if (prefs.learnTyping && finalText.isNotBlank()) corpus.append(finalText)
 
         fun log(outcome: String, final: String? = null, learned: CorrectionLearner.Rule? = null) {
             val id = p.logId ?: return

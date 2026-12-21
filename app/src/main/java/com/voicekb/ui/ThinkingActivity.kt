@@ -70,7 +70,7 @@ class ThinkingActivity : Activity() {
     private fun load() {
         io.execute {
             val prefs = Prefs(this)
-            val prompt = PromptBuilder.build(prefs, TypingCorpus(this))
+            val prompt = PromptBuilder.build(prefs)
             val entries = ThinkingLog(this).all()
             val learner = CorrectionLearner(this)
             val rules = learner.rules()
@@ -88,7 +88,6 @@ class ThinkingActivity : Activity() {
         body.heading("Current")
         body.card {
             field("Language", when (prefs.language) { "th" -> "Thai"; "en" -> "English"; else -> "Auto" })
-            field("Next prompt", prompt.ifEmpty { "—" })
             field("Auto-fix", if (prefs.autoCorrect) "On · ${rules.count { it.second }} rules" else "Off")
         }
 
@@ -108,67 +107,66 @@ class ThinkingActivity : Activity() {
         }
     }
 
+    /** One dictation: what ended up in the field, and the outcome. ⋯ shows prompt, heard, scores. */
     private fun LinearLayout.dictation(e: JSONObject, activeAfter: Int) = card {
         val ago = DateUtils.getRelativeTimeSpanString(e.optLong("time"), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
-        note("$ago · %.1f s · %.1f s".format(e.optDouble("audioSec"), e.optDouble("tookSec")))
-        e.optString("engine").takeIf { it.isNotEmpty() }?.let {
-            field("Engine", if (it == "server") "Server" else it.replaceFirstChar { c -> c.uppercase() })
-        }
+        val engine = if (e.optString("engine") == "server") "Server" else "Phone"
+        val lang = if (e.optString("lang") == "en") "EN" else "TH"
+        val score = if (e.has("pTh") && e.has("pEn"))
+            " %d%%".format(pct((if (lang == "EN") e.optDouble("pEn") else e.optDouble("pTh")).toFloat())) else ""
+        note("$ago · " + "%.1f s".format(e.optDouble("audioSec")) + " · $engine · $lang$score")
 
-        // Language
-        val lang = if (e.optString("lang") == "en") "English" else "Thai"
-        if (e.has("pTh") && e.has("pEn")) {
-            val th = e.optDouble("pTh").toFloat(); val en = e.optDouble("pEn").toFloat()
-            field("Language", lang)
-            addView(languageBar(th, en))
-            note("TH %d%% · EN %d%% · Other %d%%".format(
-                pct(th), pct(en), pct((1f - th - en).coerceAtLeast(0f))))
-        } else {
-            field("Language", "$lang (fixed)")
-        }
-
-        field("Prompt", e.optString("prompt").ifEmpty { "—" })
-
-        // What it heard, and what it typed
         val heard = e.optString("heard")
-        val typed = e.optString("typed")
-        field("Heard", heard.ifEmpty { "—" })
-        val fixes = e.optJSONArray("fixes")
-        if (fixes != null && fixes.length() > 0) {
-            val list = (0 until fixes.length()).map { fixes.getJSONArray(it) }
-                .joinToString("\n") { "${it.getString(0)} → ${it.getString(1)}" }
-            field("Auto-fixed", list)
-            field("Typed", changed(heard, typed, added))
-        }
-
-        // What you did
-        when (e.optString("outcome")) {
-            "waiting" -> field("Result", "⏳ Waiting")
-            "kept" -> field("Result", if (e.optString("fixedIn") == "app") "✓ Confirmed" else "✓ Kept")
-            "left" -> field("Result", "Unchecked")
-            "deleted" -> field("Result", "✗ Deleted")
-            "empty" -> field("Result", "Nothing heard")
-            "unclear" -> { field("Result", "Unclear"); field("Final", e.optString("final")) }
-            "corrected" -> {
-                val final = e.optString("final")
-                field("Corrected", changed(typed.trim(), final, added))
-                field("Typed", changed(final, typed.trim(), removed))
-                val l = e.optJSONArray("learned")
-                if (l != null && l.length() == 3) field("Learned",
-                    "${l.getString(0)} → ${l.getString(1)} · ${minOf(l.getInt(2), activeAfter)}/$activeAfter")
+        val typed = e.optString("typed").trim()
+        val final = e.optString("final")
+        val outcome = e.optString("outcome")
+        addView(TextView(context).apply {
+            text = when (outcome) {
+                "corrected" -> changed(typed, final, added)
+                "unclear" -> final
+                // Typed = what it heard + auto-fix: highlight what auto-fix changed.
+                else -> if (typed.isEmpty()) "—" else changed(heard.trim(), typed, added)
             }
+            textSize = 16f; setTextIsSelectable(true); setPadding(0, dp(4), 0, dp(2))
+        })
+        val l = e.optJSONArray("learned")
+        note(when (outcome) {
+            "waiting" -> "⏳ Waiting"
+            "kept" -> if (e.optString("fixedIn") == "app") "✓ Confirmed" else "✓ Kept"
+            "left" -> "Unchecked"
+            "deleted" -> "✗ Deleted"
+            "empty" -> "Nothing heard"
+            "unclear" -> "Unclear"
+            "corrected" -> "✎ Corrected" + (if (l != null && l.length() == 3)
+                " · ${l.getString(0)} → ${l.getString(1)} ${minOf(l.getInt(2), activeAfter)}/$activeAfter" else "")
+            else -> outcome
+        })
+
+        // Details, hidden until ⋯
+        val details = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        details.apply {
+            if (e.has("pTh") && e.has("pEn")) {
+                val th = e.optDouble("pTh").toFloat(); val en = e.optDouble("pEn").toFloat()
+                addView(languageBar(th, en))
+                note("TH %d%% · EN %d%% · Other %d%%".format(pct(th), pct(en), pct((1f - th - en).coerceAtLeast(0f))))
+            }
+            field("Prompt", e.optString("prompt").ifEmpty { "—" })
+            val fixes = e.optJSONArray("fixes")
+            if (fixes != null && fixes.length() > 0) field("Auto-fix", (0 until fixes.length())
+                .map { fixes.getJSONArray(it) }.joinToString("\n") { "${it.getString(0)} → ${it.getString(1)}" })
+            if (outcome == "corrected") field("Before", changed(final, typed, removed))
+            note("Took %.1f s".format(e.optDouble("tookSec")))
         }
 
-        // Correct it / hear it
-        val canFix = heard.isNotEmpty() && e.optString("outcome") !in setOf("deleted", "empty")
+        val canFix = heard.isNotEmpty() && outcome !in setOf("deleted", "empty")
         val clipId = e.optString("clipId").takeIf { it.isNotEmpty() }
         val audio = clipId?.let { TrainingStore(context).audio(it) }
-        if (canFix || audio != null) {
-            val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            if (canFix) row.button("✏️ Correct") { correct(e, audio != null) }
-            if (audio != null) row.button("▶ Play") { play(audio) }
-            addView(row)
-        }
+        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        if (canFix) row.button("✏️") { correct(e, audio != null) }
+        if (audio != null) row.button("▶") { play(audio) }
+        row.button("⋯") { details.visibility = if (details.visibility == View.GONE) View.VISIBLE else View.GONE }
+        addView(row)
+        addView(details)
     }
 
     /**

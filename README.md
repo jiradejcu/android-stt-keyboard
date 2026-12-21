@@ -23,9 +23,8 @@ on a computer or Google Colab and copy the new model back to the phone.
 |---|---|---|
 | **Dictations you correct** | After 🎤 types text, you fix it with any keys. On your next 🎤 / ⏎ / leaving the field, the keyboard re-reads the field. Your fixed text becomes the label of that audio clip (`corrected`). | Fine-tuning. These clips are the most valuable, because they contain the model's real mistakes. |
 | **Repeated fixes** | `อีเมล → email` or `cloud code → Claude Code` becomes an auto-fix rule after you make it twice. | Right away, with no retraining. |
-| **Recording studio** | Read sentences aloud, giving clean labelled clips. Half the sentences come **from your own typing**, half from a Thai/English list (`app/src/main/assets/prompts.txt`). | Fine-tuning. This is the fastest way to collect data. |
-| **Your typing** (keys + final dictations) | Saved to `corpus.txt`. The last ~150 characters plus your word list are passed to Whisper as its *initial prompt*, which steers spelling, English-vs-Thai script, names and punctuation toward how you write. | Right away. |
-| **My words** list | Names and jargon (e.g. `Google, กรุงเทพฯ, Python`), added to the prompt. | Right away. |
+| **Recording studio** | Read sentences aloud, giving clean labelled clips. Sentences come from a Thai/English list (`app/src/main/assets/prompts.txt`). | Fine-tuning. This is the fastest way to collect data. |
+| **My words** list | Names and jargon (e.g. `Google, กรุงเทพฯ, Python`): the whole prompt Whisper gets. | Right away. |
 
 Privacy: nothing is recorded or learned in password fields or in apps that request incognito input.
 Every learning feature has its own switch, and **Delete all** wipes everything.

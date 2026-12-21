@@ -45,6 +45,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        prefs.clearOldCorpusOnce(TypingCorpus(this))
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(12), dp(20), dp(40))
@@ -103,7 +104,6 @@ class MainActivity : Activity() {
         col.heading("Learning")
         dataStatus = col.label()
         col.switch("Save dictations", prefs.saveVoiceClips) { prefs.saveVoiceClips = it }
-        col.switch("Learn from typing", prefs.learnTyping) { prefs.learnTyping = it }
         col.switch("Auto-fix", prefs.autoCorrect) { prefs.autoCorrect = it }
         val vocab = col.add(EditText(this).apply {
             setText(prefs.vocabulary); minLines = 1; hint = "My words: Google, กรุงเทพฯ, Python"
@@ -195,9 +195,8 @@ class MainActivity : Activity() {
                            else "Phone model: ❌ none"
         io.execute {
             val s = TrainingStore(this).stats()
-            val lines = TypingCorpus(this).lines().size
             val rules = CorrectionLearner(this).ruleCount()
-            val txt = "Clips: ${s.clips} · %.1f min\nTyped lines: $lines\nAuto-fix rules: $rules".format(s.minutes)
+            val txt = "Clips: ${s.clips} · %.1f min\nAuto-fix rules: $rules".format(s.minutes)
             runOnUiThread { dataStatus.text = txt }
         }
     }

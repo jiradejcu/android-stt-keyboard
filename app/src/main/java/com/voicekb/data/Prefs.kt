@@ -19,6 +19,15 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("saveVoice", true)
         set(v) = sp.edit().putBoolean("saveVoice", v).apply()
 
+    /**
+     * Once: delete the old recent-text file (dictations fed back as the prompt, no longer used).
+     */
+    fun clearOldCorpusOnce(corpus: TypingCorpus) {
+        if (sp.getBoolean("corpusCleared1", false)) return
+        corpus.clear()
+        sp.edit().putBoolean("corpusCleared1", true).apply()
+    }
+
     /** Keep what you type with this keyboard as your personal text corpus. Never in password fields. */
     var learnTyping: Boolean
         get() = sp.getBoolean("learnTyping", true)
