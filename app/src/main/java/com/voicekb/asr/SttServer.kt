@@ -85,13 +85,7 @@ object SttServer {
         progress: (Int, Int) -> Unit,
     ): SyncResult {
         val base = url.trimEnd('/')
-        val c = open("$base/v1/clips", token, 15_000).apply { requestMethod = "GET" }
-        val code = c.responseCode
-        val body = (if (code < 400) c.inputStream else c.errorStream)?.use { it.readBytes().decodeToString() }.orEmpty()
-        c.disconnect()
-        if (code != 200) throw IllegalStateException(
-            if (code == 401) "the server refused the token" else "HTTP $code ${body.take(120)}")
-        val remote = JSONObject(body).getJSONObject("clips")
+        val remote = JSONObject(listClips(url, token))
         val local = clips.associateBy { it.getString("id") }
         val newOnes = local.keys.filter { !remote.has(it) && audio(it) != null }
         val changed = local.keys.filter { remote.has(it) && remote.getString(it) != hash(local.getValue(it)) }
@@ -115,8 +109,20 @@ object SttServer {
         return SyncResult(newOnes.size, changed.size, gone.size, local.size)
     }
 
+    /** The server's clips: id -> label hash (compare with [hash]). Throws with a readable message. */
+    fun listClips(url: String, token: String): Map<String, String> {
+        val c = open("${url.trimEnd('/')}/v1/clips", token, 15_000).apply { requestMethod = "GET" }
+        val code = c.responseCode
+        val body = (if (code < 400) c.inputStream else c.errorStream)?.use { it.readBytes().decodeToString() }.orEmpty()
+        c.disconnect()
+        if (code != 200) throw IllegalStateException(
+            if (code == 401) "the server refused the token" else "HTTP $code ${body.take(120)}")
+        val o = JSONObject(body).getJSONObject("clips")
+        return o.keys().asSequence().associateWith { o.getString(it) }
+    }
+
     /** Same formula as clip_hash() in stt_server.py. */
-    private fun hash(meta: JSONObject): String =
+    fun hash(meta: JSONObject): String =
         MessageDigest.getInstance("SHA-1")
             .digest("${meta.optString("text")}\n${meta.optString("source")}".encodeToByteArray())
             .joinToString("") { "%02x".format(it) }

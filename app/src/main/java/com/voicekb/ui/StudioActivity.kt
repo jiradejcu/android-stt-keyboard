@@ -48,9 +48,8 @@ class StudioActivity : Activity() {
         }
         setContentView(col)
         info = col.label("", 13f)
-        col.label("Read this aloud — or say anything and type exactly what you said:", 13f)
         sentence = col.add(EditText(this).apply { textSize = 22f; minLines = 3 }) as EditText
-        col.button("Next sentence ↻") { nextSentence() }
+        col.button("Next ↻") { nextSentence() }
         recordBtn = col.button("●  Record") { toggleRecord() }.apply { textSize = 20f; minHeight = dp(72) }
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         keepBtn = Button(this).apply { text = "✓ Keep"; isAllCaps = false; setOnClickListener { keep() } }
@@ -91,14 +90,14 @@ class StudioActivity : Activity() {
         keepBtn.isEnabled = false; redoBtn.isEnabled = false
         heard.text = ""
         val s = store.stats()
-        info.text = "Studio clips: ${s.bySource["studio"] ?: 0} · total voice data %.1f min".format(s.minutes)
+        info.text = "Studio: ${s.bySource["studio"] ?: 0} · Total: %.1f min".format(s.minutes)
     }
 
     private fun toggleRecord() {
         val c = capture
         if (c == null) {
             val n = AudioCapture(maxSeconds = 30)
-            if (!n.start()) { heard.text = "Microphone unavailable — allow it in the main screen"; return }
+            if (!n.start()) { heard.text = "❌ Mic unavailable"; return }
             capture = n
             recordBtn.text = "■  Stop"
             heard.text = "Recording…"
@@ -107,17 +106,17 @@ class StudioActivity : Activity() {
         capture = null
         val pcm = AudioUtil.trimSilence(c.stop())
         recordBtn.text = "●  Record"
-        if (AudioUtil.seconds(pcm) < 0.5f) { heard.text = "Too short or too quiet — try again"; return }
+        if (AudioUtil.seconds(pcm) < 0.5f) { heard.text = "Too short"; return }
         lastPcm = pcm
         keepBtn.isEnabled = true; redoBtn.isEnabled = true
-        heard.text = "%.1f s recorded.".format(AudioUtil.seconds(pcm))
+        heard.text = "%.1f s".format(AudioUtil.seconds(pcm))
         // Show what the current model hears — a quick way to see your progress after each retrain.
         if (ModelManager.hasModel(this)) {
             val lang = Prefs(this).language
             heard.append(" Checking what the model hears…")
             io.execute {
                 val t = ModelManager.transcribe(this, AudioUtil.toFloat(pcm), lang, "")
-                main.post { if (lastPcm === pcm) heard.text = "%.1f s recorded. Model heard: %s".format(AudioUtil.seconds(pcm), t?.text ?: "?") }
+                main.post { if (lastPcm === pcm) heard.text = "%.1f s · Heard: %s".format(AudioUtil.seconds(pcm), t?.text ?: "?") }
             }
         }
     }
@@ -125,7 +124,7 @@ class StudioActivity : Activity() {
     private fun keep() {
         val pcm = lastPcm ?: return
         val text = sentence.text.toString().trim()
-        if (text.isEmpty()) { heard.text = "Type what you said first"; return }
+        if (text.isEmpty()) { heard.text = "Text empty"; return }
         io.execute { store.addClip(pcm, text, "studio") }
         nextSentence()
     }

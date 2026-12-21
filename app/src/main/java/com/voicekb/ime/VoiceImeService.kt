@@ -105,7 +105,27 @@ open class VoiceImeService : InputMethodService() {
                                val field: String)
     /** The text field we're in: app + field id. A dictation is checked again only in the same field. */
     private var fieldKey = ""
+    /**
+     * Saved to storage as well: Android shuts this service down when you switch to another keyboard
+     * (to fix the text), so it must survive until you come back.
+     */
     private var pending: Pending? = null
+        set(v) {
+            field = v
+            val sp = getSharedPreferences("pending", MODE_PRIVATE).edit()
+            if (v == null) sp.clear() else sp.putString("p", JSONObject()
+                .put("clipId", v.clipId ?: "").put("committed", v.committed).put("before", v.before)
+                .put("logId", v.logId ?: "").put("field", v.field).put("at", System.currentTimeMillis())
+                .toString())
+            sp.apply()
+        }
+
+    private fun loadPending(): Pending? = runCatching {
+        val o = JSONObject(getSharedPreferences("pending", MODE_PRIVATE).getString("p", null) ?: return null)
+        if (System.currentTimeMillis() - o.getLong("at") > 30 * 60_000L) return null // too old to match up
+        Pending(o.getString("clipId").ifEmpty { null }, o.getString("committed"), o.getString("before"),
+            o.getString("logId").ifEmpty { null }, o.getString("field"))
+    }.getOrNull()
 
     override fun onCreate() {
         super.onCreate()
@@ -114,6 +134,7 @@ open class VoiceImeService : InputMethodService() {
         corpus = TypingCorpus(this)
         learner = CorrectionLearner(this)
         thinking = ThinkingLog(this)
+        loadPending()?.let { pending = it }
     }
 
     override fun onDestroy() {
@@ -141,9 +162,9 @@ open class VoiceImeService : InputMethodService() {
         buildKeys()
         setStatus(
             when {
-                privateField -> "🔒 Private field — nothing is recorded or learned"
-                !ModelManager.hasModel(this) -> "No speech model yet — open the Mumhy Voice Keyboard app"
-                else -> "Tap 🎤 and speak (${languageLabel(prefs.language)})"
+                privateField -> "🔒 Password field"
+                !ModelManager.hasModel(this) -> "❌ No model"
+                else -> "Tap 🎤 · ${languageLabel(prefs.language)}"
             }
         )
         enterMode(isVoice(currentInputMethodSubtypeOrNull()))
@@ -165,7 +186,7 @@ open class VoiceImeService : InputMethodService() {
         if (!::panel.isInitialized) return
         if (voiceMode) {
             showPanel(true)
-            panel.idle("Tap 🎤 and speak")
+            panel.idle("Tap 🎤")
             if (capture == null && !busy) onMic()
         } else if (capture == null && !busy) {
             showPanel(false)
@@ -398,10 +419,10 @@ open class VoiceImeService : InputMethodService() {
         when {
             capture != null -> stopAndTranscribe()
             busy -> Unit
-            privateField -> say("🔒 Voice is off in password fields")
+            privateField -> say("🔒 Password field")
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
-                say("Microphone not allowed — open the Mumhy Voice Keyboard app and allow it")
-            !ModelManager.hasModel(this) -> say("No speech model — open the Mumhy Voice Keyboard app to import one")
+                say("❌ Mic not allowed")
+            !ModelManager.hasModel(this) -> say("❌ No model")
             else -> startListening()
         }
     }
@@ -410,7 +431,7 @@ open class VoiceImeService : InputMethodService() {
         resolvePending()
         flushTyped()
         val c = AudioCapture()
-        if (!c.start()) { say("Could not open the microphone"); return }
+        if (!c.start()) { say("❌ Mic unavailable"); return }
         capture = c
         val s = ++session
         recordingSession = s
@@ -554,10 +575,10 @@ open class VoiceImeService : InputMethodService() {
         clearDraft()
         updateMic()
         setStatus("Cancelled")
-        if (voiceMode) panel.idle("Cancelled — tap 🎤 to try again") else showPanel(false)
+        if (voiceMode) panel.idle("Cancelled") else showPanel(false)
     }
 
-    private fun languageLabel(code: String) = when (code) { "th" -> "Thai"; "en" -> "English"; else -> "Thai or English" }
+    private fun languageLabel(code: String) = when (code) { "th" -> "Thai"; "en" -> "English"; else -> "Auto" }
 
     private fun stopAndTranscribe() {
         val c = capture ?: return
@@ -573,9 +594,9 @@ open class VoiceImeService : InputMethodService() {
         val onServer = prefs.serverOn && SttServer.available(url, token)
         val sid = serverSession
         val working = when {
-            onServer -> "Transcribing on the server…"
-            setting == "auto" -> "Checking language, then transcribing…"
-            else -> "Transcribing…"
+            onServer -> "Server…"
+            setting == "auto" -> "Phone…"
+            else -> "Phone…"
         }
         setStatus(working)
         if (voiceMode) panel.working(working)
@@ -589,8 +610,8 @@ open class VoiceImeService : InputMethodService() {
             if (AudioUtil.seconds(pcm) < 0.3f) {
                 main.post {
                     busy = false; updateMic(); clearDraft()
-                    setStatus("Didn't hear anything — try again")
-                    if (voiceMode) panel.error("Didn't hear anything — tap 🎤 to try again")
+                    setStatus("Nothing heard")
+                    if (voiceMode) panel.error("Nothing heard")
                 }
                 return@execute
             }
@@ -640,17 +661,17 @@ open class VoiceImeService : InputMethodService() {
                 updateMic()
                 if (modelText == null || text.isBlank()) clearDraft()
                 if (voiceMode) {
-                    if (result == null) panel.error("Speech model failed to load — re-import it in the app")
+                    if (result == null) panel.error("❌ Model failed")
                     else panel.done(result.language, result.pThai, result.pEnglish, result.text, text,
                         fixes.map { "${it.wrong} → ${it.right}" }, secs, if (fromServer != null) "server" else "phone")
                 }
                 when {
-                    modelText == null -> setStatus("Speech model failed to load — re-import it in the app")
-                    text.isBlank() -> setStatus("Nothing recognised — try again")
+                    modelText == null -> setStatus("❌ Model failed")
+                    text.isBlank() -> setStatus("Nothing heard")
                     else -> {
                         commitDictation(text, clipId, logId)
                         val heardAs = if (result?.language == "en") "English" else "Thai"
-                        setStatus("✓ %.1fs · $heardAs · tap here to see why. Fix anything that's wrong — the keyboard learns from it.".format(secs))
+                        setStatus("✓ %.1fs · $heardAs".format(secs))
                     }
                 }
             }
@@ -683,8 +704,11 @@ open class VoiceImeService : InputMethodService() {
         val p = pending ?: return
         pending = null
         if (privateField) return
-        val window = currentInputConnection
-            ?.getTextBeforeCursor(p.before.length + p.committed.length + 400, 0)?.toString() ?: return
+        val ic = currentInputConnection ?: return
+        // Before and after the cursor: after fixing a word with another keyboard, the cursor is
+        // often left in the middle of the dictation.
+        val window = (ic.getTextBeforeCursor(p.before.length + p.committed.length + 400, 0)?.toString() ?: return) +
+            (ic.getTextAfterCursor(p.committed.length + 400, 0)?.toString().orEmpty())
         val start = if (p.before.isEmpty()) 0 else window.lastIndexOf(p.before).let {
             if (it < 0) return else it + p.before.length
         }

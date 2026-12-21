@@ -54,6 +54,9 @@ log = logging.getLogger("mumhy-stt")
 MAX_SECONDS = 60
 SAMPLE_RATE = 16000
 SESSION_TTL = 120
+# Below this p(Thai) + p(English), audio is noise or silence (real speech scores 0.6-1.0). Whisper
+# "transcribes" such audio anyway, typically by copying the prompt, so it is not decoded at all.
+NOT_SPEECH = 0.35
 MIN_PIECE_S = 1.0  # shorter pieces can't be told apart as Thai or English
 
 
@@ -182,6 +185,19 @@ class ClipStore:
                     pass
 
 
+def _plain(text: str) -> str:
+    return "".join(c for c in text.lower() if c.isalnum())
+
+
+def copies_prompt(segment, prompt: str | None) -> bool:
+    """A segment the model wasn't sure of that is just a piece of the prompt: Whisper's habit of
+    repeating its prompt when it hears little or nothing ("I'm gonna use it")."""
+    if not prompt or segment.avg_logprob > -0.4:
+        return False
+    t = _plain(segment.text)
+    return len(t) >= 3 and t in _plain(prompt)
+
+
 class DebugLog:
     """Writes every request to <dir>/requests.jsonl, and each final pass's audio to <dir>/audio/."""
 
@@ -247,7 +263,8 @@ class Engine:
             without_timestamps=True,
             vad_filter=False,  # the phone already trims silence
         )
-        return list(segments)
+        used = prompt_for(prompt, language)
+        return [s for s in segments if not copies_prompt(s, used)]
 
     def _pieces(self, audio: np.ndarray) -> list[dict]:
         """Split at pauses and score each piece Thai vs English, so a recording that starts in Thai
@@ -267,7 +284,8 @@ class Engine:
         for pc in pieces:
             if pc["end"] - pc["start"] >= MIN_PIECE_S * SAMPLE_RATE:
                 th, en = self.detect(audio[pc["start"]:pc["end"]])
-                pc.update(p_th=th, p_en=en, language="en" if en > th else "th")
+                pc.update(p_th=th, p_en=en,
+                          language="skip" if th + en < NOT_SPEECH else "en" if en > th else "th")
         # Pieces too short to score take the language of the nearest scored piece.
         scored = [pc for pc in pieces if pc["language"]]
         if not scored:
@@ -299,21 +317,30 @@ class Engine:
                 p_th, p_en = self.detect(audio)
                 # Thai wins ties: Thai with English words mixed in must be decoded as Thai.
                 language = "en" if p_en > p_th else "th"
+                if p_th + p_en < NOT_SPEECH:  # noise or silence: nothing to type
+                    return {"text": "", "language": language, "p_th": p_th, "p_en": p_en,
+                            "_debug": {"skipped": "not speech"} if self.debug else None}
                 if len(audio) > 2 * MIN_PIECE_S * SAMPLE_RATE:
                     groups = self._pieces(audio)
-                    if len({g["language"] for g in groups}) < 2:
-                        groups = None  # one language throughout: decode the whole thing at once
+                    if not {"th", "en"} <= {g["language"] for g in groups}:
+                        # One language throughout: decode the whole thing at once, in the language
+                        # the whole recording scored (more reliable than any one piece's score).
+                        groups = None
             if groups:
                 segments, texts = [], []
                 for g in groups:
+                    if g["language"] == "skip":
+                        texts.append("")
+                        continue
                     seg = self._decode(audio[g["start"]:g["end"]], g["language"], draft, prompt)
                     segments += seg
                     texts.append("".join(x.text for x in seg).strip())
                 text = " ".join(t for t in texts if t)
                 # Report the language most of the audio was in.
-                dur = {"th": 0, "en": 0}
+                dur = {"th": 0, "en": 0, "skip": 0}
                 for g in groups:
                     dur[g["language"]] += g["end"] - g["start"]
+                dur.pop("skip")
                 language = max(dur, key=dur.get)
             else:
                 segments = self._decode(audio, language, draft, prompt)

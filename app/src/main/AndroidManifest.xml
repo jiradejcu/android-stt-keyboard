@@ -28,10 +28,13 @@
             </intent-filter>
         </activity>
 
-        <activity android:name=".ui.StudioActivity" android:label="Recording studio"
+        <activity android:name=".ui.StudioActivity" android:label="Recording Studio"
             android:windowSoftInputMode="adjustResize" />
 
-        <activity android:name=".ui.ThinkingActivity" android:label="What the keyboard is thinking"
+        <activity android:name=".ui.ClipsActivity" android:label="Training Clips"
+            android:exported="false" />
+
+        <activity android:name=".ui.ThinkingActivity" android:label="Thinking"
             android:exported="false" />
 
         <!-- Voice only: there is no QWERTY keyboard entry. -->

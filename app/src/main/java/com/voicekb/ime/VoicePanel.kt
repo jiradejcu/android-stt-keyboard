@@ -93,8 +93,8 @@ class VoicePanel(
         stage.text = "● Listening…"; timer.text = "0.0s"
         wave.clear()
         result.text = ""
-        showLanguage(null, null, "Checking the language as you talk…")
-        langTitle.text = "SOUNDS LIKE"
+        showLanguage(null, null, "")
+        langTitle.text = "LANGUAGE"
         settingNote = settingText(setting)
         mic(recording = true, enabled = true)
     }
@@ -103,7 +103,7 @@ class VoicePanel(
 
     /** Live language estimate on the audio so far. */
     fun liveLanguage(pTh: Float, pEn: Float, seconds: Float) =
-        showLanguage(pTh, pEn, "Based on the first %.1fs · %s".format(seconds, settingNote))
+        showLanguage(pTh, pEn, "%.1fs · %s".format(seconds, settingNote))
 
     /** Live draft of what you are saying, in grey until the final pass replaces it. */
     fun draft(t: String) { result.setTextColor(dim); result.text = t }
@@ -120,16 +120,16 @@ class VoicePanel(
     fun done(lang: String, pTh: Float?, pEn: Float?, heard: String, typed: String, fixes: List<String>, secs: Float,
              engine: String = "phone") {
         val name = if (lang == "en") "English" else "Thai"
-        stage.text = "✓ Typed as $name"
+        stage.text = "✓ $name"
         timer.text = "%s · %.1fs".format(if (engine == "server") "server" else "phone", secs)
-        langTitle.text = "LANGUAGE USED"
-        if (pTh != null && pEn != null) showLanguage(pTh, pEn, "$name scored higher, so it wrote in $name")
-        else showLanguage(null, null, "$name: set in the app, not checked")
+        langTitle.text = "LANGUAGE"
+        if (pTh != null && pEn != null) showLanguage(pTh, pEn, "")
+        else showLanguage(null, null, "$name (fixed)")
         result.setTextColor(text)
         result.text = buildString {
-            append(typed.ifBlank { "(nothing recognised)" })
-            if (fixes.isNotEmpty()) append("\nAuto-fixed: ").append(fixes.joinToString(", "))
-            if (heard != typed && fixes.isEmpty()) append("\nModel heard: ").append(heard)
+            append(typed.ifBlank { "—" })
+            if (fixes.isNotEmpty()) append("\nAuto-fix: ").append(fixes.joinToString(", "))
+            if (heard != typed && fixes.isEmpty()) append("\nHeard: ").append(heard)
         }
         mic(recording = false, enabled = true)
     }

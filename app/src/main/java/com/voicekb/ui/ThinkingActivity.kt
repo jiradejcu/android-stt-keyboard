@@ -47,19 +47,15 @@ class ThinkingActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        title = "What the keyboard is thinking"
+        title = "Thinking"
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(32))
         }
         setContentView(ScrollView(this).apply { addView(col) })
-        col.label(
-            "Your last ${ThinkingLog.MAX} dictations, newest first. This stays on the phone, is not " +
-                "exported, and nothing is logged in password fields.", 13f
-        ).setTextColor(muted)
         val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         buttons.button("Refresh") { load() }
-        buttons.button("Clear this log") { io.execute { ThinkingLog(this).clear(); runOnUiThread { load() } } }
+        buttons.button("Clear") { io.execute { ThinkingLog(this).clear(); runOnUiThread { load() } } }
         col.addView(buttons)
         body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(body)
@@ -89,67 +85,54 @@ class ThinkingActivity : Activity() {
         body.removeAllViews()
 
         // ---- Right now
-        body.heading("Right now")
+        body.heading("Current")
         body.card {
-            field("Language", when (prefs.language) {
-                "th" -> "Always Thai (no check)"
-                "en" -> "Always English (no check)"
-                else -> "Checks each recording: Thai or English"
-            })
-            field(
-                "Prompt for the next dictation",
-                prompt.ifEmpty { "(empty — add My words, or type a little with the keyboard)" },
-            )
-            note("Your words list + the last things you wrote. The model carries on in this style, so it " +
-                "steers spelling, names, and English vs Thai letters.")
-            field("Auto-fix", if (prefs.autoCorrect) "On · ${rules.count { it.second }} active rules" else "Off")
+            field("Language", when (prefs.language) { "th" -> "Thai"; "en" -> "English"; else -> "Auto" })
+            field("Next prompt", prompt.ifEmpty { "—" })
+            field("Auto-fix", if (prefs.autoCorrect) "On · ${rules.count { it.second }} rules" else "Off")
         }
 
         // ---- Dictations
-        body.heading("Recent dictations")
-        if (entries.isEmpty()) {
-            body.label("Nothing yet. Dictate something with 🎤, then come back here.").setTextColor(muted)
-        }
+        body.heading("Dictations")
+        if (entries.isEmpty()) body.label("None").setTextColor(muted)
         entries.forEach { body.dictation(it, activeAfter) }
 
         // ---- Rules
-        body.heading("Auto-fix rules")
-        if (rules.isEmpty()) {
-            body.label("None yet. Fix the same mistake $activeAfter times and it becomes a rule.").setTextColor(muted)
-        } else body.card {
+        body.heading("Auto-fix Rules")
+        if (rules.isEmpty()) body.label("None").setTextColor(muted)
+        else body.card {
             rules.forEach { (r, active) ->
                 label("${r.wrong}  →  ${r.right}", 15f).apply { if (!active) setTextColor(muted) }
-                note(if (active) "Active · seen ${r.count}×" else "Learning · seen ${r.count}×, used from $activeAfter×")
+                note(if (active) "Active · ${r.count}×" else "Learning · ${r.count}/$activeAfter")
             }
         }
     }
 
     private fun LinearLayout.dictation(e: JSONObject, activeAfter: Int) = card {
         val ago = DateUtils.getRelativeTimeSpanString(e.optLong("time"), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
-        note("$ago · %.1f s of speech · took %.1f s".format(e.optDouble("audioSec"), e.optDouble("tookSec")))
+        note("$ago · %.1f s · %.1f s".format(e.optDouble("audioSec"), e.optDouble("tookSec")))
         e.optString("engine").takeIf { it.isNotEmpty() }?.let {
-            field("Transcribed on", if (it == "server") "Server (Whisper on the GPU)" else it.replaceFirstChar { c -> c.uppercase() })
+            field("Engine", if (it == "server") "Server" else it.replaceFirstChar { c -> c.uppercase() })
         }
 
         // Language
         val lang = if (e.optString("lang") == "en") "English" else "Thai"
         if (e.has("pTh") && e.has("pEn")) {
             val th = e.optDouble("pTh").toFloat(); val en = e.optDouble("pEn").toFloat()
-            field("Language", if (lang == "Thai") "Thai — scored higher than English" else "English — scored higher than Thai")
+            field("Language", lang)
             addView(languageBar(th, en))
-            note("Thai %d%% · English %d%% · other languages %d%%".format(
+            note("TH %d%% · EN %d%% · Other %d%%".format(
                 pct(th), pct(en), pct((1f - th - en).coerceAtLeast(0f))))
-            e.optString("langFrom").takeIf { it.isNotEmpty() }?.let { note("Decided by the $it, while you talked") }
         } else {
-            field("Language", "$lang — set in the app, not checked")
+            field("Language", "$lang (fixed)")
         }
 
-        field("Prompt it was given", e.optString("prompt").ifEmpty { "(none)" })
+        field("Prompt", e.optString("prompt").ifEmpty { "—" })
 
         // What it heard, and what it typed
         val heard = e.optString("heard")
         val typed = e.optString("typed")
-        field("Model heard", heard.ifEmpty { "(nothing)" })
+        field("Heard", heard.ifEmpty { "—" })
         val fixes = e.optJSONArray("fixes")
         if (fixes != null && fixes.length() > 0) {
             val list = (0 until fixes.length()).map { fixes.getJSONArray(it) }
@@ -160,30 +143,19 @@ class ThinkingActivity : Activity() {
 
         // What you did
         when (e.optString("outcome")) {
-            "waiting" -> note("⏳ Waiting to see if you change it. It checks when you press 🎤 or ⏎, " +
-                "or leave the field.")
-            "kept" -> field("You", "✓ Kept it as typed")
-            "left" -> note("You left the field before it could check for changes. If it was wrong, " +
-                "tap ✏️ Correct.")
-            "deleted" -> field("You", "✗ Deleted it, so the recording was thrown away")
-            "empty" -> field("You", "Nothing was recognised")
-            "unclear" -> {
-                field("You changed it to", e.optString("final"))
-                note("Too much changed to tell which part was the dictation, so nothing was learned.")
-            }
+            "waiting" -> field("Result", "⏳ Waiting")
+            "kept" -> field("Result", if (e.optString("fixedIn") == "app") "✓ Confirmed" else "✓ Kept")
+            "left" -> field("Result", "Unchecked")
+            "deleted" -> field("Result", "✗ Deleted")
+            "empty" -> field("Result", "Nothing heard")
+            "unclear" -> { field("Result", "Unclear"); field("Final", e.optString("final")) }
             "corrected" -> {
                 val final = e.optString("final")
-                field("You changed it to", changed(typed.trim(), final, added))
-                field("It typed", changed(final, typed.trim(), removed))
+                field("Corrected", changed(typed.trim(), final, added))
+                field("Typed", changed(final, typed.trim(), removed))
                 val l = e.optJSONArray("learned")
-                if (l != null && l.length() == 3) {
-                    val n = l.getInt(2)
-                    field("Learned", "${l.getString(0)} → ${l.getString(1)}")
-                    note(if (n >= activeAfter) "Seen $n× · auto-fixed from now on"
-                         else "Seen $n× · auto-fixed after $activeAfter×")
-                } else note("Saved as a corrected example for training. The edit was too small or " +
-                    "too big to make an auto-fix rule.")
-                if (e.optString("fixedIn") == "app") note("Corrected here with ✏️ Correct.")
+                if (l != null && l.length() == 3) field("Learned",
+                    "${l.getString(0)} → ${l.getString(1)} · ${minOf(l.getInt(2), activeAfter)}/$activeAfter")
             }
         }
 
@@ -197,8 +169,6 @@ class ThinkingActivity : Activity() {
             if (audio != null) row.button("▶ Play") { play(audio) }
             addView(row)
         }
-        if (canFix && clipId != null && audio == null) note("The recording wasn't kept (Keep voice " +
-            "recordings is off, or it was deleted), so a correction only teaches auto-fix.")
     }
 
     /**
@@ -216,15 +186,11 @@ class ThinkingActivity : Activity() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
-            addView(TextView(context).apply {
-                text = "What did you actually say? It typed:\n$typed\n\nIf it was right, just tap Save as " +
-                    "correct: the clip is then checked and can be sent for training."
-                textSize = 13f; setTextColor(muted)
-            })
+            addView(TextView(context).apply { text = "Typed: $typed"; textSize = 13f; setTextColor(muted) })
             addView(edit)
         }
         val d = AlertDialog.Builder(this)
-            .setTitle("✏️ Correct this dictation")
+            .setTitle("✏️ Correct")
             .setView(box)
             .setPositiveButton("Save as correct") { _, _ -> saveCorrection(e, edit.text.toString().trim()) }
             .setNegativeButton("Cancel", null)
@@ -233,7 +199,7 @@ class ThinkingActivity : Activity() {
     }
 
     private fun saveCorrection(e: JSONObject, text: String) {
-        if (text.isEmpty()) return toast("Empty — nothing saved. Use “Bad recording” to throw it away.")
+        if (text.isEmpty()) return toast("Empty")
         val id = e.optString("id")
         val typed = e.optString("typed").trim()
         io.execute {
@@ -245,7 +211,7 @@ class ThinkingActivity : Activity() {
                 x.put("final", text).put("fixedIn", "app")
                 learned?.let { x.put("learned", org.json.JSONArray(listOf(it.wrong, it.right, it.count))) }
             }
-            runOnUiThread { toast(if (text == typed) "Saved: it was right" else "Saved — it learns from this"); load() }
+            runOnUiThread { toast("Saved"); load() }
         }
     }
 
@@ -253,7 +219,7 @@ class ThinkingActivity : Activity() {
         io.execute {
             e.optString("clipId").takeIf { it.isNotEmpty() }?.let { TrainingStore(this).delete(it) }
             ThinkingLog(this).update(e.optString("id")) { it.put("outcome", "deleted") }
-            runOnUiThread { toast("Recording thrown away: it won't be used for training"); load() }
+            runOnUiThread { toast("Deleted"); load() }
         }
     }
 
@@ -264,7 +230,7 @@ class ThinkingActivity : Activity() {
                 setDataSource(f.path); prepare(); start()
                 setOnCompletionListener { stopPlaying() }
             }
-        }.getOrElse { toast("Can't play it: ${it.message}"); null }
+        }.getOrElse { toast("⚠️ ${it.message}"); null }
     }
 
     private fun stopPlaying() { player?.release(); player = null }

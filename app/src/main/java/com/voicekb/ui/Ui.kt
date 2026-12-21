@@ -32,4 +32,13 @@ fun LinearLayout.switch(text: String, initial: Boolean, onChange: (Boolean) -> U
     setOnCheckedChangeListener { _, v -> onChange(v) }
 }.also { addView(it) }
 
+/** Buttons side by side, sharing the width. */
+fun LinearLayout.row(vararg buttons: Pair<String, () -> Unit>) = LinearLayout(context).apply {
+    orientation = LinearLayout.HORIZONTAL
+    buttons.forEach { (t, f) ->
+        addView(Button(context).apply { text = t; isAllCaps = false; setOnClickListener { f() } },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+    }
+}.also { addView(it) }
+
 fun LinearLayout.add(v: View) = v.also { addView(it) }
