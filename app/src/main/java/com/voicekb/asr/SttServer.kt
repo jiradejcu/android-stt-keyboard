@@ -121,6 +121,35 @@ object SttServer {
         return o.keys().asSequence().associateWith { o.getString(it) }
     }
 
+    /** Starts retraining on the server. Throws with a readable message (409: already running). */
+    fun startTraining(url: String, token: String) {
+        val c = open("${url.trimEnd('/')}/v1/train", token, 40_000).apply {
+            requestMethod = "POST"; doOutput = true; setFixedLengthStreamingMode(0)
+        }
+        c.outputStream.close()
+        val code = c.responseCode
+        val body = (if (code < 400) c.inputStream else c.errorStream)?.use { it.readBytes().decodeToString() }.orEmpty()
+        c.disconnect()
+        if (code != 200) throw IllegalStateException(when (code) {
+            401 -> "the server refused the token"
+            409 -> "already training"
+            404 -> "the server can't train"
+            else -> runCatching { JSONObject(body).optString("error") }.getOrNull()?.ifEmpty { null } ?: "HTTP $code"
+        })
+    }
+
+    /** The newest training run, as GET /v1/train returns it. Throws with a readable message. */
+    fun trainingStatus(url: String, token: String): JSONObject {
+        val c = open("${url.trimEnd('/')}/v1/train", token, 15_000).apply { requestMethod = "GET" }
+        val code = c.responseCode
+        val body = (if (code < 400) c.inputStream else c.errorStream)?.use { it.readBytes().decodeToString() }.orEmpty()
+        c.disconnect()
+        if (code != 200) throw IllegalStateException(when (code) {
+            401 -> "the server refused the token"; 404 -> "the server can't train"; else -> "HTTP $code"
+        })
+        return JSONObject(body)
+    }
+
     /** Same formula as clip_hash() in stt_server.py. */
     fun hash(meta: JSONObject): String =
         MessageDigest.getInstance("SHA-1")

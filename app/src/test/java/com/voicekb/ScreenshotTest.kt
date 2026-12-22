@@ -70,13 +70,21 @@ class ScreenshotTest {
             .put("engine", "phone").put("prompt", "").put("heard", "").put("typed", "").put("outcome", "empty"))
     }
 
-    @Test fun main() = shoot("main", MainActivity::class.java)
+    @Test fun main() = shoot("main", MainActivity::class.java) { a ->
+        // What the Training line shows after a run (the test has no server to ask).
+        val f = MainActivity::class.java.getDeclaredField("trainStatus").apply { isAccessible = true }
+        (f.get(a) as android.widget.TextView).apply {
+            visibility = View.VISIBLE
+            text = a.trainingText(org.json.JSONObject(
+                """{"state":"done","run":"20261222-1540","deployed":true,"verdict":"better","new_cer":4.2,"old_cer":13.8,"test_clips":3}"""))
+        }
+    }
     @Test fun thinking() = shoot("thinking", ThinkingActivity::class.java)
     @Test fun clips() = shoot("clips", ClipsActivity::class.java)
     @Test fun studio() = shoot("studio", StudioActivity::class.java)
 
     @Test fun voicePanel() {
-        val panel = VoicePanel(ctx, {}, {}, {}, {})
+        val panel = VoicePanel(ctx, {}, {}, {})
         panel.idle("Tap 🎤"); draw("panel-idle", panel)
         panel.listening("auto"); repeat(60) { panel.tick((it % 7) / 7f, it / 10f) }
         panel.liveLanguage(0.92f, 0.05f, 2.4f); panel.draft("สรุปแล้วมันแก้ได้"); draw("panel-listening", panel)
@@ -91,9 +99,11 @@ class ScreenshotTest {
         draw("ime-voice-typing", v)
     }
 
-    private fun <T : Activity> shoot(name: String, cls: Class<T>) {
+    private fun <T : Activity> shoot(name: String, cls: Class<T>, prepare: (T) -> Unit = {}) {
         val a = Robolectric.buildActivity(cls).setup().get()
         repeat(20) { Thread.sleep(50); ShadowLooper.idleMainLooper() } // background loads post back
+        prepare(a)
+        ShadowLooper.idleMainLooper()
         val root = a.window.decorView
         // Full height: grow the scroll view's content to its natural height.
         val scroll = findScroll(root)

@@ -14,6 +14,7 @@
 #   BASE            model to start from            (default biodatlab/whisper-th-large-v3-combined)
 #   EPOCHS          passes over your clips         (default 5)
 #   MIN_MINUTES     refuse to train on less audio  (default 10)
+#   DISCARD_WORSE=1 delete the new model when it isn't better (the app's button sets this)
 #
 # Layout it uses under <root>:
 #   train-venv/            training Python (torch with CUDA, transformers<5, peft, ...)
@@ -98,7 +99,12 @@ PY
 echo "== $VERDICT"
 
 if [ "$DEPLOY" = 0 ] || [ "${VERDICT%% *}" != better ]; then
-  echo "Not deployed. The new model is in $WORK/model."
+  if [ "${DISCARD_WORSE:-0}" = 1 ] && [ "${VERDICT%% *}" != better ]; then
+    rm -rf "$WORK/model"
+    echo "Not deployed. The new model was deleted."
+  else
+    echo "Not deployed. The new model is in $WORK/model."
+  fi
   exit 0
 fi
 

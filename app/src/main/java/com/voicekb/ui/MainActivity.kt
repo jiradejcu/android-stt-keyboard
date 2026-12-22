@@ -16,6 +16,7 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
+import org.json.JSONObject
 import android.widget.Toast
 import com.voicekb.asr.ModelManager
 import com.voicekb.asr.SttServer
@@ -35,6 +36,9 @@ class MainActivity : Activity() {
     private lateinit var dataStatus: TextView
     private lateinit var serverStatus: TextView
     private var exportFile: java.io.File? = null
+    private lateinit var trainStatus: TextView
+    private val ui = android.os.Handler(android.os.Looper.getMainLooper())
+    private val pollTraining = Runnable { checkTraining() }
 
     companion object {
         private const val REQ_MIC = 1
@@ -129,6 +133,8 @@ class MainActivity : Activity() {
             "⬆ Send to server" to { sendTrainingData(syncStatus) },
             "📋 Clips" to { startActivity(Intent(this, ClipsActivity::class.java)) },
         )
+        trainStatus = col.label("", 14f).apply { visibility = android.view.View.GONE }
+        col.row("🏋 Train on server" to { confirmTraining() })
         col.row(
             "Export .zip" to { export() },
             "Delete all" to {
@@ -183,7 +189,64 @@ class MainActivity : Activity() {
         }
     }
 
-    override fun onResume() { super.onResume(); refresh() }
+    override fun onResume() { super.onResume(); refresh(); checkTraining() }
+
+    override fun onPause() { ui.removeCallbacks(pollTraining); super.onPause() }
+
+    private fun confirmTraining() {
+        AlertDialog.Builder(this).setTitle("Train on server?")
+            .setMessage("Uses the clips on the server. Deploys only if better.")
+            .setPositiveButton("Train") { _, _ -> startTraining() }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun startTraining() {
+        val url = prefs.serverUrl; val token = prefs.serverToken
+        trainStatus.visibility = android.view.View.VISIBLE
+        if (url.isBlank() || token.isBlank()) { trainStatus.text = "❌ No server"; return }
+        trainStatus.text = "…"
+        io.execute {
+            val err = runCatching { SttServer.startTraining(url, token) }.exceptionOrNull()
+            runOnUiThread {
+                if (err != null) trainStatus.text = "⚠️ ${err.message}"
+                ui.removeCallbacks(pollTraining); ui.postDelayed(pollTraining, if (err == null) 3_000 else 0)
+            }
+        }
+    }
+
+    /** Shows the newest training run; checks again every 20 s while one is running. */
+    private fun checkTraining() {
+        ui.removeCallbacks(pollTraining)
+        val url = prefs.serverUrl; val token = prefs.serverToken
+        if (url.isBlank() || token.isBlank() || !prefs.useServer) return
+        io.execute {
+            val s = runCatching { SttServer.trainingStatus(url, token) }.getOrNull() ?: return@execute
+            val text = trainingText(s)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                trainStatus.visibility = if (text == null) android.view.View.GONE else android.view.View.VISIBLE
+                trainStatus.text = text
+                if (s.optString("state") == "running") ui.postDelayed(pollTraining, 20_000)
+            }
+        }
+    }
+
+    internal fun trainingText(s: JSONObject): String? {
+        val run = s.optString("run")
+        val time = if (run.length == 13) "${run.substring(9, 11)}:${run.substring(11)}" else ""
+        val day = if (run.length == 13) "${run.substring(6, 8)}/${run.substring(4, 6)}" else ""
+        val score = "%.1f%% vs %.1f%% errors · %d test".format(s.optDouble("new_cer"), s.optDouble("old_cer"), s.optInt("test_clips"))
+        return when (s.optString("state")) {
+            "running" -> "⏳ ${s.optString("stage").replaceFirstChar { it.uppercase() }}… · $time"
+            "done" -> when {
+                s.optBoolean("deployed") -> "✅ Deployed · $score · $day $time"
+                s.optString("verdict") == "better" -> "✅ Better · $score · $day $time"
+                else -> "= Not better · $score · $day $time"
+            }
+            "failed" -> "⚠️ ${s.optString("error").take(90)} · $day $time"
+            else -> null
+        }
+    }
 
     private fun refresh() {
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager

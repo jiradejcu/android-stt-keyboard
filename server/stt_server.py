@@ -25,6 +25,12 @@ API (all requests need  Authorization: Bearer <token>):
   DELETE /v1/clips/<id>               (deleted on the phone)
   Saved as <data-dir>/clips/<id>.wav + .json, the layout training/train_on_server.sh reads.
 
+  Retraining (only with --train-script; the app's "Train on server" button):
+  POST   /v1/train                    start training/train_on_server.sh (409 if it's running)
+  GET    /v1/train                    -> {"state": none|running|done|failed, "run", "stage",
+                                          "verdict", "new_cer", "old_cer", "test_clips",
+                                          "deployed", "error"} for the newest run
+
 Listens on 127.0.0.1 only; a Cloudflare tunnel publishes it. Audio and text are never written to
 disk, unless you pass --debug-dir: then every request is logged there (language scores, prompt,
 text, per-segment scores) to requests.jsonl, and the audio of each final pass is saved as a .wav,
@@ -34,6 +40,7 @@ import argparse
 import hashlib
 import hmac
 import re
+import subprocess
 import json
 import logging
 import os
@@ -130,6 +137,68 @@ MAX_META = 64 * 1024
 def clip_hash(meta: dict) -> str:
     """What the phone compares to see if a clip's label changed (same formula in SttServer.kt)."""
     return hashlib.sha1(f"{meta.get('text', '')}\n{meta.get('source', '')}".encode()).hexdigest()
+
+
+class Trainer:
+    """Runs the retraining script as its own systemd user unit: a deploy restarts this server,
+    which would kill a child process. Reports on the newest run from its log.txt."""
+
+    UNIT = "mumhy-stt-train"
+    VERDICT = re.compile(r"== (better|not-better) new ([0-9.]+)% vs best old ([0-9.]+)% on (\d+) clips")
+
+    def __init__(self, script: str, root: str):
+        self.script = os.path.abspath(script)
+        self.root = os.path.abspath(root)  # holds data/, models/, train/
+        self.lock = threading.Lock()
+
+    def running(self) -> bool:
+        return subprocess.run(["systemctl", "--user", "is-active", "--quiet", self.UNIT]).returncode == 0
+
+    def start(self) -> "str | None":
+        """None when started, else why not."""
+        with self.lock:
+            if self.running():
+                return "already running"
+            r = subprocess.run(
+                ["systemd-run", "--user", "--quiet", "--collect", "--unit", self.UNIT,
+                 f"--setenv=MUMHY_STT_ROOT={self.root}",
+                 "--setenv=MIN_MINUTES=0",       # the comparison decides; no minimum
+                 "--setenv=DISCARD_WORSE=1",     # don't keep 3 GB models that lost
+                 "--setenv=HF_HUB_OFFLINE=1",
+                 self.script],
+                capture_output=True, text=True, timeout=30)
+            if r.returncode:
+                return (r.stderr.strip() or "couldn't start")[:200]
+            log.info("training started")
+            return None
+
+    def status(self) -> dict:
+        train = os.path.join(self.root, "train")
+        runs = sorted(d for d in os.listdir(train) if re.fullmatch(r"\d{8}-\d{4}", d)) if os.path.isdir(train) else []
+        running = self.running()
+        if not runs:
+            return {"state": "running" if running else "none"}
+        run = runs[-1]
+        try:
+            lines = [l.rstrip() for l in open(os.path.join(train, run, "log.txt"), encoding="utf-8", errors="replace")]
+        except OSError:
+            lines = []
+        text = "\n".join(lines)
+        out = {"run": run, "deployed": "== Deployed" in text}
+        m = self.VERDICT.search(text)
+        if m:
+            out.update(verdict=m.group(1), new_cer=float(m.group(2)), old_cer=float(m.group(3)),
+                       test_clips=int(m.group(4)))
+        if running:
+            stage = ("deploying" if m else "comparing" if "Saved fine-tuned" in text
+                     else "training" if "train examples" in text else "preparing")
+            out.update(state="running", stage=stage)
+        elif m:
+            out["state"] = "done"
+        else:
+            last = [l for l in lines if l.strip() and not l.startswith(" ")]
+            out.update(state="failed", error=(last[-1] if last else "no log")[:200])
+        return out
 
 
 class ClipStore:
@@ -372,7 +441,7 @@ class Engine:
 
 
 def make_handler(engine: Engine, token: str, debug_log: "DebugLog | None" = None,
-                 clips: "ClipStore | None" = None):
+                 clips: "ClipStore | None" = None, trainer: "Trainer | None" = None):
     sessions = Sessions()
 
     class Handler(BaseHTTPRequestHandler):
@@ -382,7 +451,7 @@ def make_handler(engine: Engine, token: str, debug_log: "DebugLog | None" = None
             pass
 
         def _send(self, code: int, obj: dict):
-            if self.path.startswith("/v1/clips"):  # training-data sync: method, path, result only
+            if self.path.startswith(("/v1/clips", "/v1/train")):  # training: method, path, result only
                 log.info("%s %s -> %d", self.command, urlparse(self.path).path, code)
             body = json.dumps(obj, ensure_ascii=False).encode()
             self.send_response(code)
@@ -397,10 +466,14 @@ def make_handler(engine: Engine, token: str, debug_log: "DebugLog | None" = None
 
         def do_GET(self):
             path = urlparse(self.path).path
-            if path not in ("/health", "/v1/clips"):
+            if path not in ("/health", "/v1/clips", "/v1/train"):
                 return self._send(404, {"error": "not found"})
             if not self._authorized():
                 return self._send(401, {"error": "unauthorized"})
+            if path == "/v1/train":
+                if not trainer:
+                    return self._send(404, {"error": "this server can't train (no --train-script)"})
+                return self._send(200, trainer.status())
             if path == "/v1/clips":
                 if not clips:
                     return self._send(404, {"error": "this server doesn't keep training data (no --data-dir)"})
@@ -451,10 +524,16 @@ def make_handler(engine: Engine, token: str, debug_log: "DebugLog | None" = None
 
         def do_POST(self):
             url = urlparse(self.path)
-            if url.path != "/v1/transcribe":
+            if url.path not in ("/v1/transcribe", "/v1/train"):
                 return self._send(404, {"error": "not found"})
             if not self._authorized():
                 return self._send(401, {"error": "unauthorized"})
+            if url.path == "/v1/train":
+                if not trainer:
+                    return self._send(404, {"error": "this server can't train (no --train-script)"})
+                why = trainer.start()
+                return self._send(409 if why == "already running" else 500 if why else 200,
+                                  {"error": why} if why else {"ok": True})
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
             mode = q.get("mode", "final")
             language = q.get("language", "auto")
@@ -518,6 +597,7 @@ def main():
     ap.add_argument("--token-file", required=True, help="file holding the shared secret")
     ap.add_argument("--data-dir", help="accept training clips from the phone and keep them here")
     ap.add_argument("--debug-dir", help="log every request (text, language scores) and final audio here")
+    ap.add_argument("--train-script", help="let the app start this retraining script (needs --data-dir)")
     ap.add_argument("--debug-keep", type=int, default=300, help="newest audio files to keep")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
@@ -539,7 +619,11 @@ def main():
     clips = ClipStore(args.data_dir) if args.data_dir else None
     if clips:
         log.info("training data: %s", args.data_dir)
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(engine, token, debug_log, clips))
+    trainer = None
+    if args.train_script and args.data_dir:
+        trainer = Trainer(args.train_script, os.path.dirname(os.path.abspath(args.data_dir)))
+        log.info("retraining: %s", args.train_script)
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(engine, token, debug_log, clips, trainer))
     log.info("listening on http://%s:%d", args.host, args.port)
     server.serve_forever()
 

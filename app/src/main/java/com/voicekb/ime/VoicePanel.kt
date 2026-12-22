@@ -24,7 +24,6 @@ class VoicePanel(
     onMic: () -> Unit,
     onCancel: () -> Unit,
     onKeyboard: () -> Unit,
-    onDetails: () -> Unit,
 ) : LinearLayout(context) {
 
     private val thai = Color.rgb(96, 165, 250)
@@ -74,7 +73,6 @@ class VoicePanel(
         buttons.addView(button("⌨", Color.rgb(55, 56, 62)) { onKeyboard() }, LayoutParams(0, dp(52), 1f).m())
         buttons.addView(cancelButton, LayoutParams(0, dp(52), 1f).m())
         buttons.addView(micButton, LayoutParams(0, dp(52), 2f).m())
-        buttons.addView(button("🧠", Color.rgb(55, 56, 62)) { onDetails() }, LayoutParams(0, dp(52), 1f).m())
         addView(buttons)
         idle("Tap 🎤 and speak")
     }

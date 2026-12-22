@@ -2,7 +2,6 @@ package com.voicekb.ui
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.media.MediaPlayer
 import android.text.InputType
 import android.widget.EditText
 import android.widget.Toast
@@ -36,7 +35,7 @@ import java.util.concurrent.Executors
 class ThinkingActivity : Activity() {
     private val io = Executors.newSingleThreadExecutor()
     private lateinit var body: LinearLayout
-    private var player: MediaPlayer? = null
+    private val player by lazy { com.voicekb.audio.Playback(this) }
 
     private val thaiColor = Color.rgb(37, 99, 235)
     private val englishColor = Color.rgb(234, 88, 12)
@@ -222,16 +221,10 @@ class ThinkingActivity : Activity() {
     }
 
     private fun play(f: java.io.File) {
-        stopPlaying()
-        player = runCatching {
-            MediaPlayer().apply {
-                setDataSource(f.path); prepare(); start()
-                setOnCompletionListener { stopPlaying() }
-            }
-        }.getOrElse { toast("⚠️ ${it.message}"); null }
+        player.play(f)?.let { toast(it) }
     }
 
-    private fun stopPlaying() { player?.release(); player = null }
+    private fun stopPlaying() = player.stop()
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 

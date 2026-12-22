@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import android.media.MediaPlayer
 import android.os.Bundle
 import android.text.InputType
 import android.text.format.DateUtils
@@ -28,7 +27,7 @@ class ClipsActivity : Activity() {
     private val io = Executors.newSingleThreadExecutor()
     private lateinit var summary: TextView
     private lateinit var body: LinearLayout
-    private var player: MediaPlayer? = null
+    private val player by lazy { com.voicekb.audio.Playback(this) }
     private var showUnchecked = false
 
     private val muted = Color.rgb(107, 114, 128)
@@ -159,14 +158,8 @@ class ClipsActivity : Activity() {
     }
 
     private fun play(f: java.io.File) {
-        stopPlaying()
-        player = runCatching {
-            MediaPlayer().apply {
-                setDataSource(f.path); prepare(); start()
-                setOnCompletionListener { stopPlaying() }
-            }
-        }.getOrElse { Toast.makeText(this, "⚠️ ${it.message}", Toast.LENGTH_SHORT).show(); null }
+        player.play(f)?.let { Toast.makeText(this, it, Toast.LENGTH_SHORT).show() }
     }
 
-    private fun stopPlaying() { player?.release(); player = null }
+    private fun stopPlaying() = player.stop()
 }

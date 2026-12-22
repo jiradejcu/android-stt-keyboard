@@ -2,7 +2,6 @@ package com.voicekb.ime
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -34,7 +33,6 @@ import com.voicekb.data.PromptBuilder
 import com.voicekb.data.ThinkingLog
 import com.voicekb.data.TrainingStore
 import com.voicekb.data.TypingCorpus
-import com.voicekb.ui.ThinkingActivity
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -207,11 +205,6 @@ open class VoiceImeService : InputMethodService() {
         if (::panel.isInitialized && panel.visibility == View.VISIBLE) panel.error(s)
     }
 
-    private fun openDetails() {
-        startActivity(Intent(this, ThinkingActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
-    }
-
     /** ⌨ on the panel: back to the keys, or in voice-typing mode back to the keyboard you came from. */
     private fun backToKeyboard() {
         if (capture != null) cancelListening()
@@ -229,7 +222,7 @@ open class VoiceImeService : InputMethodService() {
         if (capture != null) { capture?.stop(); capture = null; session++; recordingSession = -1; updateMic() } // discard
         clearDraft()
         // In voice typing the fixes happen after you leave (with your other keyboard): wait until you
-        // come back to this field. The 🧠 screen's ✏️ Correct covers the case where you never do.
+        // come back to this field. The Thinking screen's ✏️ Correct covers the case where you never do.
         if (!voiceOnly) resolvePending()
         flushTyped()
         super.onFinishInputView(finishingInput)
@@ -278,8 +271,6 @@ open class VoiceImeService : InputMethodService() {
             setTextColor(Color.rgb(200, 200, 205)); textSize = 13f
             maxLines = 2; ellipsize = TextUtils.TruncateAt.END
             setPadding(dp(8), 0, dp(8), 0)
-            // Tap the status line to see why the keyboard typed what it typed.
-            setOnClickListener { openDetails() }
         }
         micKey = TextView(this).apply {
             gravity = Gravity.CENTER; textSize = 22f; setTextColor(Color.WHITE)
@@ -292,7 +283,7 @@ open class VoiceImeService : InputMethodService() {
         keyArea = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(keyArea)
         panel = VoicePanel(this, onMic = { onMic() }, onCancel = { cancelListening() },
-            onKeyboard = { backToKeyboard() }, onDetails = { openDetails() })
+            onKeyboard = { backToKeyboard() })
         panel.visibility = View.GONE
         // about the height of the keys, so the keyboard doesn't jump when the panel opens
         root.addView(panel, LinearLayout.LayoutParams(-1, dp(270)))
@@ -694,7 +685,7 @@ open class VoiceImeService : InputMethodService() {
      * Looks at the field again: whatever now sits where the dictation was is what you really meant.
      * Called on the next 🎤, on ⏎, and when the field closes.
      */
-    /** You went to another field before we could check the last dictation: say so in the 🧠 screen. */
+    /** You went to another field before we could check the last dictation: say so in the Thinking screen. */
     private fun leftPending() {
         val p = pending ?: return
         pending = null
