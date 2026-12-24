@@ -36,9 +36,11 @@ class AudioCapture(private val maxSeconds: Int = 60) {
         } catch (e: Exception) { return false }
         if (rec.state != AudioRecord.STATE_INITIALIZED) { rec.release(); return false }
         buffer.clear()
+        try { rec.startRecording() } catch (e: Exception) { rec.release(); return false }
+        // Another app (or the keyboard you just left) can still hold the mic: then it doesn't start.
+        if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) { rec.release(); return false }
         record = rec
         running = true
-        rec.startRecording()
         thread = Thread({
             val chunk = ShortArray(1600) // 100 ms
             val limit = SAMPLE_RATE * maxSeconds

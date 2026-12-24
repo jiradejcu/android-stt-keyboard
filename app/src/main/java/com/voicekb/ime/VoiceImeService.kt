@@ -63,6 +63,8 @@ open class VoiceImeService : InputMethodService() {
     private var capture: AudioCapture? = null
     private var recordStart = 0L
     private var busy = false
+    /** Voice typing opened while the last dictation was still being written: listen once it's done. */
+    private var listenWhenDone = false
 
     private lateinit var statusView: TextView
     private lateinit var micKey: TextView
@@ -185,8 +187,11 @@ open class VoiceImeService : InputMethodService() {
         if (!::panel.isInitialized) return
         if (voiceMode) {
             showPanel(true)
-            panel.idle("Tap 🎤")
-            if (capture == null && !busy) onMic()
+            when {
+                capture != null -> Unit
+                busy -> { panel.working("Finishing…"); listenWhenDone = true }
+                else -> { panel.idle("Tap 🎤"); onMic() }
+            }
         } else if (capture == null && !busy) {
             showPanel(false)
         }
@@ -219,6 +224,7 @@ open class VoiceImeService : InputMethodService() {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        listenWhenDone = false
         if (capture != null) { capture?.stop(); capture = null; session++; recordingSession = -1; updateMic() } // discard
         clearDraft()
         // In voice typing the fixes happen after you leave (with your other keyboard): wait until you
@@ -290,7 +296,7 @@ open class VoiceImeService : InputMethodService() {
         updateMic()
         buildKeys()
         // Voice typing has no keys: start with the panel, so letter keys never flash up.
-        if (voiceOnly) { showPanel(true); panel.idle("Tap 🎤") }
+        if (voiceOnly && capture == null && !busy) { showPanel(true); panel.idle("Tap 🎤") }
         return root
     }
 
@@ -420,11 +426,19 @@ open class VoiceImeService : InputMethodService() {
         }
     }
 
-    private fun startListening() {
+    private fun startListening(attempt: Int = 0) {
+        val c = AudioCapture()
+        if (!c.start()) {
+            // The mic is often still held for a moment by the keyboard or app you came from.
+            if (attempt < 6 && isInputViewShown) {
+                if (voiceMode) panel.working("Mic…")
+                val s = session
+                main.postDelayed({ if (s == session && capture == null && !busy && isInputViewShown) startListening(attempt + 1) }, 250)
+            } else say("❌ Mic busy")
+            return
+        }
         resolvePending()
         flushTyped()
-        val c = AudioCapture()
-        if (!c.start()) { say("❌ Mic unavailable"); return }
         capture = c
         val s = ++session
         recordingSession = s
@@ -557,6 +571,13 @@ open class VoiceImeService : InputMethodService() {
         currentInputConnection?.let { it.setComposingText("", 1); it.finishComposingText() }
     }
 
+    /** Opened voice typing while busy: start listening now that the last dictation is written. */
+    private fun listenAgain() {
+        if (!listenWhenDone) return
+        listenWhenDone = false
+        if (voiceMode && isInputViewShown && capture == null && !busy) onMic()
+    }
+
     /** ✕ on the panel: throw the recording away. */
     private fun cancelListening() {
         val c = capture ?: return
@@ -603,6 +624,7 @@ open class VoiceImeService : InputMethodService() {
             if (AudioUtil.seconds(pcm) < 0.3f) {
                 main.post {
                     busy = false; updateMic(); clearDraft()
+                    if (listenWhenDone) main.postDelayed(::listenAgain, 1200)
                     setStatus("Nothing heard")
                     if (voiceMode) panel.error("Nothing heard")
                 }
@@ -652,6 +674,7 @@ open class VoiceImeService : InputMethodService() {
             main.post {
                 busy = false
                 updateMic()
+                if (listenWhenDone) main.postDelayed(::listenAgain, 1200) // after a look at the result
                 if (modelText == null || text.isBlank()) clearDraft()
                 if (voiceMode) {
                     if (result == null) panel.error("❌ Model failed")
