@@ -118,11 +118,12 @@ class VoicePanel(
     fun done(lang: String, pTh: Float?, pEn: Float?, heard: String, typed: String, fixes: List<String>, secs: Float,
              engine: String = "phone") {
         val name = if (lang == "en") "English" else "Thai"
-        stage.text = "✓ $name"
-        timer.text = "%s · %.1fs".format(if (engine == "server") "server" else "phone", secs)
+        val kept = engine == "draft" // server and phone model both failed: typed the live text
+        stage.text = if (kept) "⚠️ Server failed" else "✓ $name"
+        timer.text = "%s · %.1fs".format(engine, secs)
         langTitle.text = "LANGUAGE"
         if (pTh != null && pEn != null) showLanguage(pTh, pEn, "")
-        else showLanguage(null, null, "$name (fixed)")
+        else showLanguage(null, null, if (kept) "Live text kept" else "$name (fixed)")
         result.setTextColor(text)
         result.text = buildString {
             append(typed.ifBlank { "—" })

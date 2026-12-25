@@ -90,6 +90,8 @@ class ScreenshotTest {
         panel.liveLanguage(0.92f, 0.05f, 2.4f); panel.draft("สรุปแล้วมันแก้ได้"); draw("panel-listening", panel)
         panel.done("th", 0.95f, 0.03f, "สรุปแล้วมันแก้ได้ไหม", "สรุปแล้วมันแก้ได้มั้ย", listOf("ไหม → มั้ย"), 0.9f, "server")
         draw("panel-done", panel)
+        panel.done("en", null, null, "It's similar to the previous method", "It's similar to the previous method", emptyList(), 21.3f, "draft")
+        draw("panel-draft-kept", panel)
     }
 
     @Test fun voiceTypingInputView() {

@@ -31,9 +31,13 @@ object SttServer {
      * Final, full-quality pass on [pcm] (the whole recording).
      * [language]: "auto", "th" or "en".
      */
-    fun final(url: String, token: String, pcm: ShortArray, language: String, prompt: String, session: String = ""): Reply? =
-        post(url, token, mapOf("mode" to "final", "language" to language, "prompt" to prompt, "session" to session),
-            pcm, 0, timeoutMs = 20_000)
+    fun final(url: String, token: String, pcm: ShortArray, language: String, prompt: String, session: String = ""): Reply? {
+        // Long recordings take longer to upload on mobile data; one retry for a dropped connection.
+        val timeout = 20_000 + pcm.size / 16  // + 1 s per second of audio (16 samples = 1 ms)
+        val q = mapOf("mode" to "final", "language" to language, "prompt" to prompt, "session" to session)
+        return post(url, token, q, pcm, 0, timeoutMs = timeout)
+            ?: post(url, token, q, pcm, 0, timeoutMs = timeout)
+    }
 
     /**
      * Quick draft while recording. Uploads only the audio after [sent] samples (the server keeps

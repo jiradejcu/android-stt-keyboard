@@ -86,6 +86,8 @@ open class VoiceImeService : InputMethodService() {
     private var draftPrefix = ""
     /** A live draft is showing in the text field as composing (underlined) text. */
     private var hasDraft = false
+    /** The live text on screen, typed as is if the final pass fails. */
+    private var draftText = ""
     /**
      * Latest live language check: (session, p(Thai), p(English), seconds of speech it covered).
      * Written and read on [worker] only, so the final transcription always sees the last check.
@@ -448,7 +450,7 @@ open class VoiceImeService : InputMethodService() {
         livePrompt = PromptBuilder.build(prefs)
         val before = currentInputConnection?.getTextBeforeCursor(1, 0)?.toString().orEmpty()
         draftPrefix = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""
-        hasDraft = false
+        hasDraft = false; draftText = ""
         serverSession = java.util.UUID.randomUUID().toString()
         serverSent = 0
         updateMic()
@@ -528,7 +530,7 @@ open class VoiceImeService : InputMethodService() {
                     panel.draft(t)
                     if (!privateField) {
                         currentInputConnection?.setComposingText(draftPrefix + t, 1)
-                        hasDraft = true
+                        hasDraft = true; draftText = t
                     }
                 }
             }
@@ -557,7 +559,7 @@ open class VoiceImeService : InputMethodService() {
                     panel.draft(t)
                     if (!privateField) {
                         currentInputConnection?.setComposingText(draftPrefix + t, 1)
-                        hasDraft = true
+                        hasDraft = true; draftText = t
                     }
                 }
             }
@@ -605,7 +607,10 @@ open class VoiceImeService : InputMethodService() {
         val setting = prefs.language
         val s = session
         val url = prefs.serverUrl; val token = prefs.serverToken
-        val onServer = prefs.serverOn && SttServer.available(url, token)
+        // Always try the server for the final pass, even if a live draft just failed: a blip
+        // on mobile data shouldn't send you to the phone model (often not installed).
+        val onServer = prefs.serverOn && url.isNotBlank() && token.isNotBlank()
+        val shownDraft = draftText
         val sid = serverSession
         val working = when {
             onServer -> "Server…"
@@ -642,11 +647,17 @@ open class VoiceImeService : InputMethodService() {
             val t0 = SystemClock.elapsedRealtime()
             // The server (big model on a GPU) when it answers; otherwise the on-device model.
             val fromServer = if (onServer) SttServer.final(url, token, pcm, setting, prompt, sid) else null
+            val onPhone = if (fromServer == null) ModelManager.transcribe(this, AudioUtil.toFloat(pcm), language, prompt)
+                ?.let { if (reuse) it.copy(pThai = heardLive!!.pTh, pEnglish = heardLive.pEn) else it } else null
+            // Both failed: keep the live text you were looking at rather than lose it.
+            val fromDraft = if (fromServer == null && onPhone == null && shownDraft.isNotBlank())
+                ModelManager.Result(shownDraft, if (shownDraft.any { it in '\u0E00'..'\u0E7F' }) "th" else "en", null, null)
+                else null
             val result = fromServer?.let { ModelManager.Result(it.text, it.language, it.pThai, it.pEnglish) }
-                ?: ModelManager.transcribe(this, AudioUtil.toFloat(pcm), language, prompt)
-                    ?.let { if (reuse) it.copy(pThai = heardLive!!.pTh, pEnglish = heardLive.pEn) else it }
+                ?: onPhone ?: fromDraft
             val engine = when {
                 fromServer != null -> "server"
+                fromDraft != null -> "draft (server failed: ${SttServer.lastError ?: "?"})"
                 onServer -> "phone (server failed: ${SttServer.lastError ?: "?"})"
                 else -> "phone"
             }
@@ -679,7 +690,8 @@ open class VoiceImeService : InputMethodService() {
                 if (voiceMode) {
                     if (result == null) panel.error("❌ Model failed")
                     else panel.done(result.language, result.pThai, result.pEnglish, result.text, text,
-                        fixes.map { "${it.wrong} → ${it.right}" }, secs, if (fromServer != null) "server" else "phone")
+                        fixes.map { "${it.wrong} → ${it.right}" }, secs,
+                        when { fromServer != null -> "server"; fromDraft != null -> "draft"; else -> "phone" })
                 }
                 when {
                     modelText == null -> setStatus("❌ Model failed")
